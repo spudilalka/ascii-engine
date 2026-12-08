@@ -1,0 +1,8 @@
+#pragma once
+
+namespace ascii_engine {
+
+inline constexpr char project_name[] = "@PROJECT_NAME@";
+inline constexpr char project_version[] = "@PROJECT_VERSION@";
+
+} // namespace ascii_engine
