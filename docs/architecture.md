@@ -1,6 +1,12 @@
 # Preliminary architecture
 
-The proposed design is subject to experimental verification. Early milestones should validate graphics context creation, glyph sampling, frame pacing, and Wayland protocol support on representative hardware.
+The proposed rendering design is subject to experimental verification. The current preview has validated native Wayland window creation, an accelerated GLES context, and buffer swaps on one development system. Later milestones will test glyph sampling, frame pacing, and wallpaper protocol support.
+
+## Preview backend
+
+`src/preview.cpp` owns SDL initialization, the Wayland window, context creation, and event dispatch. SDL handles EGL and window presentation. `src/main.cpp` handles command-line options and calls the preview entry point, which exposes no SDL types. The future renderer can work with a current GLES context and framebuffer dimensions supplied by a platform backend. SDL-specific types and APIs stay in the temporary preview backend so a native layer-shell backend can provide those inputs later.
+
+The preview requests double-buffered OpenGL ES 3.0 with no depth, stencil, or multisample buffers. It verifies the runtime API and version and rejects known software renderers. It draws initially, then blocks in `SDL_WaitEvent` and draws on window changes or exposure. Each draw uses the framebuffer's current pixel size. Minimized or zero-area windows skip rendering, and an unsupported swap interval is reported as a warning.
 
 ## Rendering passes
 

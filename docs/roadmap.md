@@ -1,7 +1,7 @@
 # Roadmap
 
-1. **Project foundation.** Establish the dependency-free build, Debug and Release presets, version executable, and design documentation.
-2. **GPU context and preview window.** Validate EGL and GLES capabilities and present a basic frame in a preview window.
+1. **Project foundation — complete.** Established the initial build, Debug and Release presets, version reporting, and design documentation.
+2. **GPU context and preview window — complete.** Presented a static frame in Debug and Release through SDL3's Wayland backend on NVIDIA OpenGL ES 3.2. Verified resizing, compositor-requested close, and event-driven idle behavior on Hyprland.
 3. **Glyph atlas generation.** Rasterize a configurable glyph set and inspect atlas quality and coverage.
 4. **ASCII grid rendering.** Map grid cells to glyphs and verify positioning, colors, and output scaling.
 5. **Procedural scene rendering.** Evaluate a reference GLSL scene at grid resolution and render it through the glyph pass.

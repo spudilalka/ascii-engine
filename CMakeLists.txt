@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
 project(ascii-engine VERSION 0.1.0 LANGUAGES CXX)
 
-add_executable(ascii-engine src/main.cpp)
+find_package(SDL3 3.2 CONFIG REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GLES REQUIRED IMPORTED_TARGET glesv2)
+
+add_executable(ascii-engine src/main.cpp src/preview.cpp)
+target_link_libraries(ascii-engine PRIVATE SDL3::SDL3 PkgConfig::GLES)
 set_target_properties(ascii-engine PROPERTIES
     CXX_STANDARD 23
     CXX_STANDARD_REQUIRED ON
