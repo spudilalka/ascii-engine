@@ -1,5 +1,9 @@
 #include "preview.hpp"
 
+#include "font/glyph_atlas.hpp"
+#include "render/atlas_preview.hpp"
+#include "render/gl_error.hpp"
+
 #include <GLES3/gl3.h>
 #include <SDL3/SDL.h>
 
@@ -9,6 +13,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -32,17 +37,6 @@ struct Size {
 void reportSdlError(std::string_view operation)
 {
     std::cerr << operation << ": " << SDL_GetError() << '\n';
-}
-
-bool checkGlError(std::string_view operation)
-{
-    const GLenum error = glGetError();
-    if (error == GL_NO_ERROR) {
-        return true;
-    }
-
-    std::cerr << operation << ": OpenGL ES error 0x" << std::hex << error << std::dec << '\n';
-    return false;
 }
 
 constexpr int requestedMajor = 3;
@@ -174,7 +168,7 @@ void configureSwapInterval()
 
 enum class FrameResult { Presented, Skipped, Error };
 
-FrameResult drawFrame(SDL_Window* window)
+FrameResult drawFrame(SDL_Window* window, const AtlasPreview* atlas)
 {
     if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
         return FrameResult::Skipped;
@@ -189,9 +183,13 @@ FrameResult drawFrame(SDL_Window* window)
         return FrameResult::Skipped;
     }
 
-    glViewport(0, 0, pixels.width, pixels.height);
-    glClearColor(0.08F, 0.08F, 0.08F, 1.0F);
-    glClear(GL_COLOR_BUFFER_BIT);
+    if (atlas) {
+        atlas->draw(pixels.width, pixels.height);
+    } else {
+        glViewport(0, 0, pixels.width, pixels.height);
+        glClearColor(0.08F, 0.08F, 0.08F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
     if (!checkGlError("Drawing the preview frame")) {
         return FrameResult::Error;
     }
@@ -202,7 +200,7 @@ FrameResult drawFrame(SDL_Window* window)
     return FrameResult::Presented;
 }
 
-int waitForEvents(SDL_Window* window)
+int waitForEvents(SDL_Window* window, const AtlasPreview* atlas)
 {
     SDL_Event event;
     while (SDL_WaitEvent(&event)) {
@@ -220,7 +218,7 @@ int waitForEvents(SDL_Window* window)
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_SHOWN:
-            if (drawFrame(window) == FrameResult::Error) {
+            if (drawFrame(window, atlas) == FrameResult::Error) {
                 return EXIT_FAILURE;
             }
             break;
@@ -233,10 +231,35 @@ int waitForEvents(SDL_Window* window)
     return EXIT_FAILURE;
 }
 
+void reportAtlas(const GlyphAtlas& atlas)
+{
+    const auto [minimum, maximum] = std::ranges::minmax_element(atlas.glyphs, {}, &GlyphCell::density);
+    std::cout << "Font family and style: " << atlas.family << " / " << atlas.style << '\n'
+              << "Glyph count: " << atlas.glyphs.size() << '\n'
+              << "Glyph advance: " << atlas.advance << " pixels\n"
+              << "Logical cell: " << atlas.cellWidth << 'x' << atlas.cellHeight << " pixels\n"
+              << "Cell pen x: " << atlas.penX << ", baseline y: " << atlas.baseline << " pixels\n"
+              << "Cell stride: " << atlas.strideX() << 'x' << atlas.strideY()
+              << " pixels, padding " << GlyphAtlas::padding << " pixel per edge\n"
+              << "Atlas: " << atlas.width << 'x' << atlas.height << " pixels, "
+              << atlas.pixels.size() << " CPU bytes\n"
+              << "Glyph density: " << minimum->density << " to " << maximum->density
+              << " (A: " << atlas.glyphs['A' - firstAscii].density
+              << ", g: " << atlas.glyphs['g' - firstAscii].density << ")\n";
+}
+
 } // namespace
 
-int runPreview(bool smokeTest)
+int runPreview(bool smokeTest, const AtlasOptions* atlasOptions)
 {
+    std::optional<GlyphAtlas> cpuAtlas;
+    if (atlasOptions) {
+        std::cout << "Font path: " << atlasOptions->fontPath << '\n'
+                  << "Font pixel size: " << atlasOptions->fontPixels << '\n';
+        cpuAtlas.emplace(generateGlyphAtlas(atlasOptions->fontPath, atlasOptions->fontPixels));
+        reportAtlas(*cpuAtlas);
+    }
+
     const int sdlVersion = SDL_GetVersion();
     std::cout << "SDL runtime: " << SDL_VERSIONNUM_MAJOR(sdlVersion) << '.'
               << SDL_VERSIONNUM_MINOR(sdlVersion) << '.' << SDL_VERSIONNUM_MICRO(sdlVersion) << '\n'
@@ -284,7 +307,17 @@ int runPreview(bool smokeTest)
     }
 
     configureSwapInterval();
-    const auto firstFrame = drawFrame(window.get());
+    std::optional<AtlasPreview> atlas;
+    if (cpuAtlas) {
+        atlas.emplace();
+        if (!atlas->initialize(*cpuAtlas)) {
+            return EXIT_FAILURE;
+        }
+        cpuAtlas.reset();
+    }
+
+    const AtlasPreview* content = atlas ? &*atlas : nullptr;
+    const auto firstFrame = drawFrame(window.get(), content);
     if (firstFrame == FrameResult::Error) {
         return EXIT_FAILURE;
     }
@@ -293,12 +326,13 @@ int runPreview(bool smokeTest)
             std::cerr << "Smoke test failed because the preview has no drawable area.\n";
             return EXIT_FAILURE;
         }
-        std::cout << "Smoke test: presented one frame successfully.\n";
+        std::cout << (content ? "Atlas smoke test" : "Smoke test")
+                  << ": presented one frame successfully.\n";
         return EXIT_SUCCESS;
     }
 
     std::cout.flush();
-    return waitForEvents(window.get());
+    return waitForEvents(window.get(), content);
 }
 
 } // namespace ascii_engine
