@@ -1,0 +1,253 @@
+#include "font/glyph_atlas.hpp"
+#include "render/ascii_grid_renderer.hpp"
+#include "render/atlas_preview.hpp"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace ascii_engine;
+
+void require(bool condition, std::string_view message)
+{
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+struct WaylandContext {
+    ~WaylandContext()
+    {
+        if (context) {
+            SDL_GL_DestroyContext(context);
+        }
+        if (window) {
+            SDL_DestroyWindow(window);
+        }
+        SDL_Quit();
+    }
+
+    void initialize()
+    {
+        if (!SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "wayland", SDL_HINT_OVERRIDE) ||
+            !SDL_Init(SDL_INIT_VIDEO)) {
+            throw std::runtime_error(SDL_GetError());
+        }
+        const auto* driver = SDL_GetCurrentVideoDriver();
+        require(driver && std::string_view{driver} == "wayland", "SDL did not select Wayland");
+        if (!SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES) ||
+            !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) ||
+            !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0)) {
+            throw std::runtime_error(SDL_GetError());
+        }
+        window = SDL_CreateWindow("ascii-engine GPU correctness test", 320, 240,
+                                  SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+        if (!window) {
+            throw std::runtime_error(SDL_GetError());
+        }
+        context = SDL_GL_CreateContext(window);
+        if (!context) {
+            throw std::runtime_error(SDL_GetError());
+        }
+
+        const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+        const auto* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+        require(version && std::string_view{version}.starts_with("OpenGL ES ") && renderer,
+                "Missing OpenGL ES context");
+        std::cout << "Backend: " << driver << "\nGPU: " << renderer << "\nContext: " << version << '\n';
+    }
+
+    SDL_Window* window{};
+    SDL_GLContext context{};
+};
+
+struct Texture {
+    Texture() { glGenTextures(1, &name); }
+    ~Texture() { glDeleteTextures(1, &name); }
+    Texture(const Texture&) = delete;
+    Texture& operator=(const Texture&) = delete;
+
+    GLuint name{};
+};
+
+struct ReadbackTarget {
+    ReadbackTarget() { glGenFramebuffers(1, &name); }
+    ~ReadbackTarget() { glDeleteFramebuffers(1, &name); }
+
+    void resize(int width, int height)
+    {
+        glBindTexture(GL_TEXTURE_2D, texture.name);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, name);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture.name, 0);
+        require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+                "Test framebuffer is incomplete");
+        require(glGetError() == GL_NO_ERROR, "Test framebuffer allocation failed");
+    }
+
+    Texture texture;
+    GLuint name{};
+};
+
+template <typename Expected>
+void compareFrame(int width, int height, Expected expected, std::string_view label)
+{
+    require(glGetError() == GL_NO_ERROR, "GLES error before framebuffer readback");
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    require(glGetError() == GL_NO_ERROR, "Framebuffer readback failed");
+
+    int maximum = 0;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const auto colors = expected(x, y);
+            const auto offset = 4 * ((height - 1 - y) * width + x);
+            for (int channel = 0; channel < 3; ++channel) {
+                maximum = std::max(maximum, std::abs(rgba[offset + channel] - colors[channel]));
+            }
+            require(rgba[offset + 3] == 255, "Unexpected framebuffer alpha");
+        }
+    }
+
+    std::cout << label << ": " << width << 'x' << height << ", " << width * height
+              << " pixels, maximum RGB difference " << maximum << '\n';
+    // GL_RGBA8 is linear, and fixed-point rasterization/dithering can vary by one level.
+    require(maximum <= 1, "Framebuffer colors or glyph positions differ from the reference");
+}
+
+void verifyAtlas(const GlyphAtlas& atlas, ReadbackTarget& target)
+{
+    AtlasPreview preview;
+    require(preview.initialize(atlas), "Atlas preview initialization failed");
+    const int width = 2 * atlas.width + 3;
+    const int height = 2 * atlas.height + 5;
+    target.resize(width, height);
+    preview.draw(width, height);
+
+    compareFrame(width, height, [&](int x, int y) {
+        // This fixture puts the second odd margin pixel at the top in the atlas preview.
+        const int dx = x - 1;
+        const int dy = y - 3;
+        int coverage = 0;
+        if (dx >= 0 && dy >= 0 && dx < 2 * atlas.width && dy < 2 * atlas.height) {
+            coverage = atlas.pixels[dy / 2 * atlas.width + dx / 2];
+        }
+        const auto gray = static_cast<int>(std::lround(0.08 * 255 + 0.84 * coverage));
+        return std::array<int, 3>{gray, gray, gray};
+    }, "Atlas preview");
+}
+
+void verifyGrid(const GlyphAtlas& atlas, ReadbackTarget& target)
+{
+    AsciiGridRenderer renderer;
+    require(renderer.initialize(atlas), "Grid renderer initialization failed");
+    constexpr GridColors colors{{241, 160, 35}, {19, 40, 73}};
+    constexpr GridSize size{3, 2};
+    constexpr std::array<std::uint8_t, 6> first{0, 38, 94, 71, 74, 80}; // space, F, ~, g, j, p
+    constexpr std::array<std::uint8_t, 6> changed{71, 0, 74, 94, 80, 38};
+    constexpr std::array<std::uint8_t, 2> resized{80, 38};
+    constexpr std::array<std::uint8_t, 1> invalid{255};
+
+    const auto check = [&](GridView reference, int width, int height, std::string_view label,
+                           GridTextureView external = {}) {
+        target.resize(width, height);
+        if (external.name) {
+            renderer.draw(width, height, colors, external);
+        } else {
+            renderer.draw(width, height, colors);
+        }
+        const int columns = std::min(reference.size.columns, width / atlas.cellWidth);
+        const int rows = std::min(reference.size.rows, height / atlas.cellHeight);
+        const int left = (width - columns * atlas.cellWidth) / 2;
+        const int top = (height - rows * atlas.cellHeight) / 2;
+
+        compareFrame(width, height, [&](int x, int y) {
+            int coverage = 0;
+            // Use the generated cell rectangles rather than the shader's atlas stride formula.
+            for (int row = 0; row < rows; ++row) {
+                for (int column = 0; column < columns; ++column) {
+                    const int localX = x - (left + column * atlas.cellWidth);
+                    const int localY = y - (top + row * atlas.cellHeight);
+                    if (localX >= 0 && localY >= 0 &&
+                        localX < atlas.cellWidth && localY < atlas.cellHeight) {
+                        const auto glyph = reference.indices[row * reference.size.columns + column];
+                        if (glyph < atlas.glyphs.size()) {
+                            const auto& cell = atlas.glyphs[glyph];
+                            coverage = atlas.pixels[(cell.y + localY) * atlas.width + cell.x + localX];
+                        }
+                    }
+                }
+            }
+            const auto mix = [coverage](int background, int foreground) {
+                return static_cast<int>(std::lround(background + (foreground - background) * coverage / 255.0));
+            };
+            return std::array<int, 3>{mix(19, 241), mix(40, 160), mix(73, 35)};
+        }, label);
+    };
+
+    const int width = 3 * atlas.cellWidth + 3;
+    const int height = 2 * atlas.cellHeight + 5;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    require(renderer.update({size, first}), "Initial grid upload failed");
+    GLint alignment{};
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+    require(alignment == 8, "Grid upload changed the caller's unpack alignment");
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    check({size, first}, width, height, "Asymmetric first grid");
+
+    require(renderer.update({size, changed}), "Same-size update failed");
+    check({size, changed}, width, height, "Same-size update");
+    check({size, changed}, 2 * atlas.cellWidth + 1, height, "Grid cropped to complete cells");
+    check({size, changed}, atlas.cellWidth - 1, height, "Too small for one cell");
+
+    require(!renderer.update({{1, 1}, invalid}), "Invalid CPU index was uploaded");
+    check({size, changed}, width, height, "Invalid upload preserved grid");
+    require(renderer.update({{2, 1}, resized}), "Resize upload failed");
+    check({{2, 1}, resized}, width, height, "New texture size");
+    require(renderer.update({{}, {}}), "Empty grid update failed");
+    check({{}, {}}, width, height, "Empty grid");
+
+    const Texture external;
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, external.name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8UI, 1, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RED_INTEGER, GL_UNSIGNED_BYTE, invalid.data());
+    check({{1, 1}, invalid}, width, height, "External grid with an out-of-range index",
+          {external.name, {1, 1}});
+    glBindTexture(GL_TEXTURE_2D, external.name);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RED_INTEGER, GL_UNSIGNED_BYTE, resized.data());
+    check({{1, 1}, std::span{resized}.first(1)}, width, height, "Borrowed GPU texture",
+          {external.name, {1, 1}});
+}
+
+} // namespace
+
+int main(int argc, char* argv[])
+{
+    try {
+        require(argc == 2 && argv[1][0] != '\0', "Set ASCII_ENGINE_TEST_FONT to an installed monospace font");
+        const auto atlas = generateGlyphAtlas(argv[1], 24);
+        require(atlas.cellWidth > 1, "Use a font that produces a cell wider than one pixel at size 24");
+        WaylandContext context;
+        context.initialize();
+        ReadbackTarget target;
+        verifyAtlas(atlas, target);
+        verifyGrid(atlas, target);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}

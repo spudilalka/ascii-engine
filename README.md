@@ -4,7 +4,7 @@ ascii-engine is a Linux project for a lightweight, GPU-accelerated ASCII wallpap
 
 ## Current status
 
-Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can generate a grayscale atlas for all 95 printable ASCII characters and display it as a GPU texture. The preview redraws on window events. Rendering text or scenes as an ASCII grid and integrating with the desktop wallpaper layer are future milestones.
+Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The preview redraws on window events. Animated scenes and wallpaper integration are future milestones.
 
 ## Planned features
 
@@ -56,7 +56,19 @@ timeout 15s ./build/debug/ascii-engine --atlas-smoke-test --font "$font" --font-
 
 Both atlas modes default to 24 pixels. The size argument accepts integers from 1 through 256. A font and size must produce a visible grayscale bitmap for every non-space ASCII glyph. Very small sizes can fail this check. Each logical cell is sized from the font metrics and measured glyph extents. The preview shows the whole atlas centered with nearest-neighbor scaling. Downscaling can make fine strokes harder to see.
 
-## CPU atlas tests
+## ASCII grid preview
+
+```sh
+font=/usr/share/fonts/liberation/LiberationMono-Regular.ttf
+./build/release/ascii-engine --grid-preview --font "$font" --pattern wave
+./build/release/ascii-engine --grid-preview --font "$font" --pattern mapping \
+  --font-size 24 --foreground F1A023 --background 132849
+timeout 15s ./build/release/ascii-engine --grid-smoke-test --font "$font"
+```
+
+Both grid modes accept the same options. The default is the static wave at 16 px, which fits more complete cells in a preview window than the 24 px atlas inspection default. The mapping pattern repeats ASCII 32–126 across row boundaries. The wave selects glyphs by measured density from a small palette. Colors accept six hexadecimal digits without a prefix and default to foreground EBEBEB and background 141414. The grid is centered at native pixel scale and its remaining margins use the background color. A window too small for one complete cell shows just the background.
+
+## CPU tests
 
 Configure each preset with a local font path and run CTest. The bitmap test needs no font. The font-backed test reports a configuration error if the font path is missing. Both tests run without a display.
 
@@ -65,13 +77,26 @@ font=/usr/share/fonts/liberation/LiberationMono-Regular.ttf
 for mode in debug release; do
   cmake --preset "$mode" -DASCII_ENGINE_TEST_FONT="$font"
   cmake --build --preset "$mode"
-  ctest --test-dir "build/$mode" --output-on-failure
+  ctest --test-dir "build/$mode" -L cpu --output-on-failure
 done
 ```
 
+## GPU correctness tests
+
+In a real Wayland session, opt in to the GPU readback test with a local monospace font.
+
+```sh
+font=/usr/share/fonts/liberation/LiberationMono-Regular.ttf
+cmake --preset release -DASCII_ENGINE_TEST_FONT="$font" -DASCII_ENGINE_GPU_TESTS=ON
+cmake --build --preset release
+ctest --test-dir build/release -L gpu --verbose
+```
+
+The test checks the atlas and grid renderers against CPU expectations in a linear RGBA8 framebuffer. One unit of variation per RGB channel is allowed for rounding and dithering. The grid cases cover an asymmetric fixture, custom colors, odd-sized margins, same-size updates, changed texture dimensions, a viewport smaller than a cell, empty grids, invalid indices, and a borrowed GPU texture. Wayland presentation is verified separately by the smoke modes.
+
 ## Verified graphics runtime
 
-Debug and Release both presented a frame on Hyprland 0.56.2 using SDL 3.4.18's `wayland` backend. The NVIDIA GeForce GTX 1660 SUPER provided OpenGL ES 3.2 with driver 615.78.08, GLSL ES 3.20, and swap interval 1. The atlas smoke tests also passed in both builds with Liberation Mono Regular at 24 and 40 pixels. A separate framebuffer readback matched the expected top-down glyph placement and grayscale colors to within one RGB channel value. The interactive atlas submitted no additional Wayland buffers over five idle seconds and redrew after being resized to 240 × 150. Other GPUs, compositors, and output scales remain to be tested.
+Debug and Release both presented a frame on Hyprland 0.56.2 using SDL 3.4.18's `wayland` backend. The NVIDIA GeForce GTX 1660 SUPER provided OpenGL ES 3.2 with driver 615.78.08, GLSL ES 3.20, and swap interval 1. The atlas smoke tests also passed in both builds with Liberation Mono Regular at 24 and 40 pixels. A separate framebuffer readback matched the expected top-down glyph placement and grayscale colors to within one RGB channel value. The interactive atlas submitted no additional Wayland buffers over five idle seconds and redrew after being resized to 240 × 150. Debug and Release also presented the grid's mapping and wave patterns with Liberation Mono at 24 and 16 px. The opt-in atlas and grid pixel comparisons differed by at most one RGB unit. Interactive resizing and five seconds of idle behavior were checked in Release. Other GPUs, compositors, and output scales remain to be tested.
 
 ## Design documents
 

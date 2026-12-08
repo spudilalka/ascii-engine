@@ -24,13 +24,21 @@ target_include_directories(ascii-glyph-atlas PUBLIC src)
 target_link_libraries(ascii-glyph-atlas PRIVATE Freetype::Freetype)
 configure_ascii_target(ascii-glyph-atlas)
 
-add_executable(ascii-engine
-    src/main.cpp
-    src/preview.cpp
+add_library(ascii-grid STATIC src/grid/ascii_grid.cpp src/grid/test_patterns.cpp)
+target_include_directories(ascii-grid PUBLIC src)
+configure_ascii_target(ascii-grid)
+
+add_library(ascii-render STATIC
+    src/render/ascii_grid_renderer.cpp
     src/render/atlas_preview.cpp
     src/render/glyph_texture.cpp
+    src/render/shader_program.cpp
 )
-target_link_libraries(ascii-engine PRIVATE SDL3::SDL3 PkgConfig::GLES ascii-glyph-atlas)
+target_link_libraries(ascii-render PUBLIC ascii-grid PkgConfig::GLES)
+configure_ascii_target(ascii-render)
+
+add_executable(ascii-engine src/main.cpp src/preview.cpp)
+target_link_libraries(ascii-engine PRIVATE SDL3::SDL3 ascii-render ascii-glyph-atlas)
 configure_ascii_target(ascii-engine)
 
 configure_file(src/project_info.hpp.in generated/project_info.hpp @ONLY)
@@ -44,4 +52,19 @@ if(BUILD_TESTING)
     configure_ascii_target(glyph-atlas-tests)
     add_test(NAME glyph-bitmap COMMAND glyph-atlas-tests --bitmap)
     add_test(NAME glyph-atlas COMMAND glyph-atlas-tests "${ASCII_ENGINE_TEST_FONT}")
+
+    add_executable(ascii-grid-tests tests/ascii_grid_tests.cpp)
+    target_link_libraries(ascii-grid-tests PRIVATE ascii-grid)
+    configure_ascii_target(ascii-grid-tests)
+    add_test(NAME ascii-grid COMMAND ascii-grid-tests)
+    set_tests_properties(glyph-bitmap glyph-atlas ascii-grid PROPERTIES LABELS cpu)
+
+    option(ASCII_ENGINE_GPU_TESTS "Enable GPU readback tests in a real Wayland session" OFF)
+    if(ASCII_ENGINE_GPU_TESTS)
+        add_executable(gpu-readback-tests tests/gpu_readback_tests.cpp)
+        target_link_libraries(gpu-readback-tests PRIVATE SDL3::SDL3 ascii-render ascii-glyph-atlas)
+        configure_ascii_target(gpu-readback-tests)
+        add_test(NAME gpu-readback COMMAND gpu-readback-tests "${ASCII_ENGINE_TEST_FONT}")
+        set_tests_properties(gpu-readback PROPERTIES LABELS gpu TIMEOUT 20)
+    endif()
 endif()

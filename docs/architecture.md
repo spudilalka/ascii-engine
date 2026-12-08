@@ -1,6 +1,6 @@
 # Preliminary architecture
 
-The proposed rendering design is subject to experimental verification. The current preview has validated native Wayland window creation, an accelerated GLES context, grayscale atlas sampling, and buffer swaps on one development system. Later milestones will test ASCII grid rendering, frame pacing, and wallpaper protocol support.
+The proposed rendering design is subject to experimental verification. The current preview has validated native Wayland window creation, an accelerated GLES context, grayscale atlas sampling, and buffer swaps on one development system. The GPU grid renderer has also been tested against a CPU pixel reference. Later milestones will test procedural grid producers, frame pacing, and wallpaper protocol support.
 
 ## Preview backend
 
@@ -25,9 +25,21 @@ The GLES components in src/render/ upload one GL_R8 texture with unpack alignmen
 
 The CPU pixels are released after initialization. The static preview keeps the texture and linked program until exit and destroys them before the SDL-owned context. The two short shaders are embedded because this fixed preview has no runtime shader-loading requirement.
 
+## ASCII grid rendering
+
+The current pipeline is a static CPU producer, a GL_R8UI grid texture, a GL_R8 glyph atlas, and a fullscreen fragment pass. The atlas and grid use a top-left origin. Each row-major grid byte holds a glyph index from 0 to 94, where index 0 is space and the index for another printable ASCII code point is its code point minus 32. The CPU checks dimensions, byte count and index range before upload. A 0 × 0 grid with no data draws only the background.
+
+The preview computes the complete-cell grid from the framebuffer pixel size and the atlas's logical cell dimensions. The complete cells are centered, with any odd remainder assigned to the right or bottom margin. A larger grid supplied to the renderer exposes its upper-left complete cells. Each cell uses one framebuffer pixel per logical atlas pixel, with no atlas padding between output cells.
+
+GLSL ES 3.00 converts framebuffer coordinates to a top-left origin and rejects pixels outside the grid before texture fetches. It fetches the glyph index with usampler2D and texelFetch, then applies the atlas stride plus one pixel of padding to locate the coverage texel. The coverage mixes the two uniform colors. A nonempty grid uses one fullscreen triangle. Empty or sub-cell framebuffers use a background clear when drawable.
+
+The renderer accepts a span of CPU indices or borrows a compatible level-zero GL_R8UI texture from a caller. A borrowed texture must describe its actual dimensions and use top-down rows. It remains owned by the caller. CPU uploads allocate storage only when the positive dimensions change and use glTexSubImage2D for content. The upload checks the device texture size and restores unpack alignment. The static producer marks the grid for upload only when its complete-cell dimensions change. An empty state retains any allocated grid texture for later reuse. The atlas and GLSL program are reused across changes to the grid and colors.
+
+The mapping producer cycles through all 95 indices in row-major order. The wave evaluates a fixed trigonometric field once per cell. Its coordinates use each cell's physical width and height and a common scale based on the shorter grid side. The field's normalized level maps into the measured density range of the selected palette. The nearest measured density wins, with ties choosing the lower density and then the lower ASCII code point.
+
 ## Rendering passes
 
-1. Evaluate the scene once per ASCII cell in a low-resolution grid. A cell can describe a glyph or intensity plus its colors. The first experiments should determine the grid representation and texture format.
+1. Produce a low-resolution grid with one glyph index per cell. The current preview uses static CPU patterns. A future procedural scene can provide a compatible GPU texture.
 2. Draw the grid at output resolution by sampling a pre-generated glyph atlas. Reuse the atlas across frames and rebuild it when the font, glyph set, or rasterization size changes.
 
 This places expensive procedural work at grid resolution while preserving sharp glyphs at output resolution. Benchmark both passes separately because display-resolution glyph drawing still incurs fill and bandwidth costs.

@@ -1,13 +1,13 @@
 #pragma once
 
 #include "render/glyph_texture.hpp"
+#include "render/shader_program.hpp"
 
 namespace ascii_engine {
 
 class AtlasPreview {
 public:
     AtlasPreview() = default;
-    ~AtlasPreview();
 
     AtlasPreview(const AtlasPreview&) = delete;
     AtlasPreview& operator=(const AtlasPreview&) = delete;
@@ -17,7 +17,7 @@ public:
 
 private:
     GlyphTexture texture_;
-    GLuint program_{};
+    ShaderProgram program_;
     int width_{};
     int height_{};
 };

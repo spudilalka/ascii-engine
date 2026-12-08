@@ -2,6 +2,7 @@
 
 #include "font/glyph_atlas.hpp"
 #include "render/atlas_preview.hpp"
+#include "render/ascii_grid_renderer.hpp"
 #include "render/gl_error.hpp"
 
 #include <GLES3/gl3.h>
@@ -11,12 +12,14 @@
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <format>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace ascii_engine {
 namespace {
@@ -166,9 +169,67 @@ void configureSwapInterval()
     }
 }
 
+class GridPreview {
+public:
+    explicit GridPreview(GridOptions options) : options_{options} {}
+
+    bool initialize(const GlyphAtlas& atlas)
+    {
+        cellWidth_ = atlas.cellWidth;
+        cellHeight_ = atlas.cellHeight;
+        palette_ = makeWavePalette(atlas);
+        return renderer_.initialize(atlas);
+    }
+
+    bool draw(int width, int height)
+    {
+        const auto size = completeCells(width, height, cellWidth_, cellHeight_);
+        if (size != current_) {
+            const auto bytes = gridByteCount(size);
+            if (!bytes || size.columns > renderer_.maxTextureSize() ||
+                size.rows > renderer_.maxTextureSize()) {
+                std::cerr << "Framebuffer requires an unsupported grid size.\n";
+                return false;
+            }
+            indices_.resize(*bytes);
+            if (options_.pattern == GridPattern::Mapping) {
+                fillMapping(indices_);
+            } else {
+                fillWave(size, cellWidth_, cellHeight_, palette_, indices_);
+            }
+            if (!renderer_.update({size, indices_})) {
+                return false;
+            }
+            if (!current_) {
+                const auto [fr, fg, fb] = options_.colors.foreground;
+                const auto [br, bg, bb] = options_.colors.background;
+                std::cout << std::format(
+                    "Grid framebuffer: {}x{} pixels\nGrid: {}x{} cells, {}\n"
+                    "Grid texture: GL_R8UI, {} bytes (GL_RED_INTEGER / GL_UNSIGNED_BYTE)\n"
+                    "Grid colors: foreground {:02X}{:02X}{:02X}, background {:02X}{:02X}{:02X}\n",
+                    width, height, size.columns, size.rows,
+                    options_.pattern == GridPattern::Mapping ? "mapping" : "wave", *bytes,
+                    fr, fg, fb, br, bg, bb);
+            }
+            current_ = size;
+        }
+        renderer_.draw(width, height, options_.colors);
+        return true;
+    }
+
+private:
+    AsciiGridRenderer renderer_;
+    GridOptions options_;
+    WavePalette palette_{};
+    std::optional<GridSize> current_;
+    std::vector<std::uint8_t> indices_;
+    int cellWidth_{};
+    int cellHeight_{};
+};
+
 enum class FrameResult { Presented, Skipped, Error };
 
-FrameResult drawFrame(SDL_Window* window, const AtlasPreview* atlas)
+FrameResult drawFrame(SDL_Window* window, const AtlasPreview* atlas, GridPreview* grid)
 {
     if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
         return FrameResult::Skipped;
@@ -183,7 +244,11 @@ FrameResult drawFrame(SDL_Window* window, const AtlasPreview* atlas)
         return FrameResult::Skipped;
     }
 
-    if (atlas) {
+    if (grid) {
+        if (!grid->draw(pixels.width, pixels.height)) {
+            return FrameResult::Error;
+        }
+    } else if (atlas) {
         atlas->draw(pixels.width, pixels.height);
     } else {
         glViewport(0, 0, pixels.width, pixels.height);
@@ -200,7 +265,7 @@ FrameResult drawFrame(SDL_Window* window, const AtlasPreview* atlas)
     return FrameResult::Presented;
 }
 
-int waitForEvents(SDL_Window* window, const AtlasPreview* atlas)
+int waitForEvents(SDL_Window* window, const AtlasPreview* atlas, GridPreview* grid)
 {
     SDL_Event event;
     while (SDL_WaitEvent(&event)) {
@@ -218,7 +283,7 @@ int waitForEvents(SDL_Window* window, const AtlasPreview* atlas)
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_SHOWN:
-            if (drawFrame(window, atlas) == FrameResult::Error) {
+            if (drawFrame(window, atlas, grid) == FrameResult::Error) {
                 return EXIT_FAILURE;
             }
             break;
@@ -250,13 +315,13 @@ void reportAtlas(const GlyphAtlas& atlas)
 
 } // namespace
 
-int runPreview(bool smokeTest, const AtlasOptions* atlasOptions)
+int runPreview(bool smokeTest, const PreviewOptions* options)
 {
     std::optional<GlyphAtlas> cpuAtlas;
-    if (atlasOptions) {
-        std::cout << "Font path: " << atlasOptions->fontPath << '\n'
-                  << "Font pixel size: " << atlasOptions->fontPixels << '\n';
-        cpuAtlas.emplace(generateGlyphAtlas(atlasOptions->fontPath, atlasOptions->fontPixels));
+    if (options) {
+        std::cout << "Font path: " << options->fontPath << '\n'
+                  << "Font pixel size: " << options->fontPixels << '\n';
+        cpuAtlas.emplace(generateGlyphAtlas(options->fontPath, options->fontPixels));
         reportAtlas(*cpuAtlas);
     }
 
@@ -308,16 +373,25 @@ int runPreview(bool smokeTest, const AtlasOptions* atlasOptions)
 
     configureSwapInterval();
     std::optional<AtlasPreview> atlas;
+    std::optional<GridPreview> grid;
     if (cpuAtlas) {
-        atlas.emplace();
-        if (!atlas->initialize(*cpuAtlas)) {
+        bool initialized;
+        if (options->grid) {
+            grid.emplace(*options->grid);
+            initialized = grid->initialize(*cpuAtlas);
+        } else {
+            atlas.emplace();
+            initialized = atlas->initialize(*cpuAtlas);
+        }
+        if (!initialized) {
             return EXIT_FAILURE;
         }
         cpuAtlas.reset();
     }
 
     const AtlasPreview* content = atlas ? &*atlas : nullptr;
-    const auto firstFrame = drawFrame(window.get(), content);
+    auto* gridContent = grid ? &*grid : nullptr;
+    const auto firstFrame = drawFrame(window.get(), content, gridContent);
     if (firstFrame == FrameResult::Error) {
         return EXIT_FAILURE;
     }
@@ -326,13 +400,14 @@ int runPreview(bool smokeTest, const AtlasOptions* atlasOptions)
             std::cerr << "Smoke test failed because the preview has no drawable area.\n";
             return EXIT_FAILURE;
         }
-        std::cout << (content ? "Atlas smoke test" : "Smoke test")
+        const char* label = gridContent ? "Grid smoke test" : (content ? "Atlas smoke test" : "Smoke test");
+        std::cout << label
                   << ": presented one frame successfully.\n";
         return EXIT_SUCCESS;
     }
 
     std::cout.flush();
-    return waitForEvents(window.get(), content);
+    return waitForEvents(window.get(), content, gridContent);
 }
 
 } // namespace ascii_engine
