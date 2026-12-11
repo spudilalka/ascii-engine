@@ -1,0 +1,16 @@
+schema = 1
+scale = 1.0
+id = "flow"
+name = "Flow"
+description = "Traveling bands with vortex distortion"
+shader = "scene.frag"
+interaction = "flow"
+
+[[parameters]]
+id = "brightness"
+label = "Brightness"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.1

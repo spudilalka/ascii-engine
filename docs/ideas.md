@@ -3,10 +3,10 @@
 These are candidates for experiments. The [roadmap](roadmap.md) tracks scheduled milestones.
 
 - Character rain with trails and configurable density.
-- Flow fields, ripples, and particle swarms in a small set of glyphs.
+- Particle swarms following the procedural flow field.
 - Dithered photo and pixel-art conversions with palette presets.
 - Spectrum bars and audio-driven patterns.
-- Pointer-driven ripples and local changes in glyph density or color.
+- Local color changes driven by pointer pressure or velocity.
 - Crossfades and wipes between scenes.
 - Shared palettes and glyph presets, with per-output overrides.
 - Automatic frame-rate reduction for static scenes or quiet periods.
@@ -18,6 +18,18 @@ These are candidates for experiments. The [roadmap](roadmap.md) tracks scheduled
 - Configurable preprocessing, composable ASCII grid effects, dithering, and glitch effects.
 - Unicode and Braille glyph sets.
 - Cached ASCII animation sequences.
+- Numerical water simulation with persistent feedback textures, GPU particles and physically displaced ASCII glyphs.
+- Image reveal effects, animated gravity wells, fluid-like cursor trails, and composable interactions on image and video sources.
 - A separate live wallpaper editor and shareable scene presets.
 
 These ideas are unimplemented. [Grainrad](https://grainrad.com/) and [ASCII Magic](https://www.ascii-magic.com/) are functional and visual references for future experiments.
+
+## Future scene concepts and tools
+
+**Koi Pond** would keep a bounded school of ASCII fish with independent headings, animated bodies and tails. Subtle cursor ripples and fading trails would persist as fish avoid a moving pointer. Left click would attract the nearest fish; a stronger right-click disturbance would scatter nearby fish. Fish would gradually return to autonomous swimming, with optional shoaling. Expose fish count, swimming speed and interaction strength as controls.
+
+The current field receives time and pointer history but cannot retain an individual fish's position between frames. A small bounded CPU simulation could supply fish transforms to the grid shader. Future GPU feedback textures could retain denser state. A restricted behavior API could later express scene-specific rules after the data model and resource budgets are established. These are design options for later milestones.
+
+Other original scene concepts include Fireflies, an interactive creature, a miniature solar system, a black hole, a rainy city, procedural terrain and image disintegration.
+
+**ASCII Studio** is a planned application in a separate process. Its library would select scenes and generate live controls from manifest types, labels, ranges and steps. It would edit input bindings, palettes, fonts and glyph sets, display a live preview and performance statistics, save presets, and edit and reload shaders. Future IPC would address a running preview or wallpaper. The renderer remains independent of Qt and other GUI frameworks.

@@ -62,6 +62,20 @@ ShaderProgram::~ShaderProgram()
     }
 }
 
+bool ShaderProgram::validate(std::string_view label) const
+{
+    glValidateProgram(name_);
+    GLint valid{};
+    glGetProgramiv(name_, GL_VALIDATE_STATUS, &valid);
+    if (valid) return true;
+    GLint length{};
+    glGetProgramiv(name_, GL_INFO_LOG_LENGTH, &length);
+    std::string log(static_cast<std::size_t>(std::max(1, length)), '\0');
+    glGetProgramInfoLog(name_, static_cast<GLsizei>(log.size()), nullptr, log.data());
+    std::cerr << label << " program validation failed: " << log.c_str() << '\n';
+    return false;
+}
+
 bool ShaderProgram::link(const char* vertexSource, const char* fragmentSource, std::string_view label)
 {
     if (name_) {

@@ -1,0 +1,22 @@
+schema = 1
+scale = 1.0
+id = "orbit"
+name = "Orbit"
+description = "A rotating banded sphere"
+shader = "scene.frag"
+interaction = "none"
+
+[[parameters]]
+id = "bands"
+label = "Bands"
+type = "int"
+default = 8
+min = 1
+max = 24
+step = 1
+
+[[parameters]]
+id = "reverse"
+label = "Reverse rotation"
+type = "bool"
+default = false

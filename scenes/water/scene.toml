@@ -1,0 +1,16 @@
+schema = 1
+scale = 1.0
+id = "water"
+name = "Water"
+description = "A calm surface with interfering wave packets"
+shader = "scene.frag"
+interaction = "water"
+
+[[parameters]]
+id = "brightness"
+label = "Brightness"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.1

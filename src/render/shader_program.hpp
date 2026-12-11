@@ -26,6 +26,7 @@ public:
     ShaderProgram& operator=(const ShaderProgram&) = delete;
 
     bool link(const char* vertex, const char* fragment, std::string_view label);
+    bool validate(std::string_view label) const;
     void bind() const { glUseProgram(name_); }
     GLint uniform(const char* name) const { return glGetUniformLocation(name_, name); }
 
