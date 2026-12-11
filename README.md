@@ -18,6 +18,17 @@ List packages without a graphics session or launch a package in the Wayland prev
 
 Page Up/Down switches scenes, F5 reloads the active package, and F6 discovers newly added directories. Tab selects a parameter, minus/equal decreases/increases it, and Home restores parameter defaults. These controls work while paused. The library ships Flow, Water and Orbit. To create another wallpaper, follow the [scene authoring guide](docs/scene-authoring.md).
 
+## Local runtime control
+
+```sh
+./build/release/ascii-engine --scene-preview --scene flow --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
+./build/release/ascii-engine --ctl get-state
+./build/release/ascii-engine --ctl set-scene water
+./build/release/ascii-engine --ctl set-parameter brightness 0.75
+```
+
+Use a second terminal for the client commands. Change the instance with `--ctl --instance NAME`. The client prints JSON and can run without a display session. See the [IPC protocol and command reference](docs/ipc-protocol.md).
+
 ## Planned features
 
 - Additional procedural GLSL scenes, ASCII image conversion, and animated scene transitions.
@@ -27,7 +38,7 @@ Page Up/Down switches scenes, F5 reloads the active package, and F6 discovers ne
 
 ## Technical stack
 
-The build requires a C++23 compiler, CMake 3.25 or newer, Ninja, `pkg-config`, SDL3 3.2 or newer with CMake package files, an OpenGL ES development library with GLES3 headers and a `glesv2` pkg-config module, the FreeType development library, and toml++ with its tomlplusplus pkg-config module. SDL3 provides the temporary preview backend and manages the context through EGL. The application links SDL3 and GLES directly and uses FreeType to rasterize the atlas.
+The build requires a C++23 compiler, CMake 3.25 or newer, Ninja, `pkg-config`, SDL3 3.2 or newer with CMake package files, an OpenGL ES development library with GLES3 headers and a `glesv2` pkg-config module, the FreeType development library, toml++ and JsonCpp, with their pkg-config modules. SDL3 provides the temporary preview backend and manages the context through EGL. The application links SDL3 and GLES directly and uses FreeType to rasterize the atlas.
 
 The proposed rendering stack uses EGL and OpenGL ES 3.x with GLSL. Native Wayland client APIs and the wlr-layer-shell protocol are candidates for wallpaper integration. PipeWire and an FFT implementation are planned for audio, with Unix domain sockets proposed for IPC. See [Architecture](docs/architecture.md) for the rationale and validation criteria.
 

@@ -17,6 +17,7 @@ public:
     bool initialize(const GlyphAtlas& atlas, float scale, const Package& package);
     bool activate(const Package& package, bool preserveValues);
     const Package& active() const { return active_; }
+    Value parameter(size_t index) const { return values_.at(index).value; }
     bool setParameter(size_t index, Value value);
     void adjustParameter(size_t index, int direction);
     void resetParameters();

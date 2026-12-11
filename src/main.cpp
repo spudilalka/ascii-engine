@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "preview.hpp"
+#include "control/protocol.hpp"
 #include "scene/package.hpp"
 #include "project_info.hpp"
 
@@ -27,7 +28,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     std::optional<float> speed;
     std::optional<float> scale;
     InteractionConfig interaction;
-    std::string sceneId, sceneDir;
+    std::string sceneId, sceneDir, ipcInstance;
     bool explicitInteraction = false;
     bool sizeSeen = false;
     std::optional<GridPattern> pattern;
@@ -41,7 +42,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         const bool sceneOption = key == "--fps" || (!smokeTest && (key == "--speed" || key == "--scale" ||
                                 key == "--foreground" || key == "--background"));
         const bool interactionOption = sceneMode && !smokeTest && isInteractionOption(key);
-        bool packageOption = sceneMode && (key == "--scene" || key == "--scene-dir");
+        bool packageOption = sceneMode && (key == "--scene" || key == "--scene-dir" || (!smokeTest && key == "--ipc"));
         if (!packageOption && !interactionOption && !shared && !(gridMode && gridOption) &&
             !(sceneMode && sceneOption)) {
             return optionError("Unknown or conflicting preview option", key);
@@ -52,7 +53,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         const std::string_view value{argv[i + 1]};
 
         if (packageOption) {
-            auto& dest = key == "--scene" ? sceneId : sceneDir;
+            auto& dest = key == "--scene" ? sceneId : key == "--scene-dir" ? sceneDir : ipcInstance;
             if(!dest.empty())return optionError("Repeated option",key);
             dest=value;
         } else if (interactionOption) {
@@ -127,6 +128,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     if (sceneMode) {
         auto& settings = options.scene.emplace();
         settings.sceneId = sceneId;
+        settings.ipcInstance = ipcInstance;
         settings.sceneDirectory = sceneDir;
         settings.explicitInteraction = explicitInteraction;
         settings.interaction = interaction;
@@ -161,6 +163,7 @@ int main(int argc, char* argv[])
     }
 
     const std::string_view option{argv[1]};
+    if (option == "--ctl") return ascii_engine::ipc::runClient(argc, argv);
     if (option == "--atlas-preview" || option == "--atlas-smoke-test") {
         return runFontPreview(argc, argv, option == "--atlas-smoke-test", false);
     }
@@ -200,6 +203,8 @@ int main(int argc, char* argv[])
                "                    [--speed SPEED] [--scale SCALE] [--foreground RRGGBB] [--background "
                "RRGGBB]\n"
                "       ascii-engine --scene-smoke-test --font PATH [--font-size PIXELS] [--fps FPS]\n"
+               "       ascii-engine --ctl [--instance NAME] COMMAND [ARGS]\n"
+               "  Add --ipc NAME to a scene preview to enable local control.\n"
                "  --list-scenes [--scene-dir PATH]; scene preview accepts --scene ID and --scene-dir "
                "PATH.\n"
                "  PgUp/PgDn switch, F5 reloads, F6 rescans; Tab selects a parameter, -/= adjusts, Home "

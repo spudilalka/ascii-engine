@@ -54,6 +54,12 @@ The CPU package library uses the installed toml++ parser and searches a configur
 
 Switching and F5 stage fresh metadata, expanded GLSL, a linked program, and validated uniform values before replacing the active objects. A failed load leaves the current scene available for rendering and retry, including after a failed rescan or package removal. Manual actions may allocate and block for compilation. A running frame performs no package I/O, compilation or parameter-name lookup. Switching resets parameters and pointer disturbances and retains the active clock. Reload keeps compatible values; changing the effective interaction profile clears its disturbances. Earlier interaction-level TOML sketches below describe future custom bindings.
 
+## Runtime control
+
+RuntimeControl owns the scene catalog, current display settings and pointer configuration used by both the keyboard and IPC. FlowScene remains the owner of the active shader and parameter uniforms. SDL event processing delivers one IPC request at a time on the GLES thread. One socket worker converts newline-delimited JSON into bounded queued work and sends the completed response. State responses describe one render-thread snapshot. While idle, the worker sleeps in poll and paused SDL waits for events. See the [IPC protocol](ipc-protocol.md).
+
+The development scene and shared shader roots still point into the source tree. Future installation should place bundled resources at a stable data path and provide XDG discovery for user scene libraries while preserving explicit overrides.
+
 ## Preview scheduling
 
 The animated loop uses a monotonic clock and absolute deadlines. It renders one due frame, advances the deadline by whole periods past its start time, and subtracts time spent drawing and swapping from the wait. Missed periods produce no catch-up batch. SDL waits for an event or the deadline rounded up to milliseconds. It handles at most 64 events before checking the clock again. Swap interval 1 remains requested. A blocking swap, the refresh rate, or compositor scheduling can reduce the achieved rate.

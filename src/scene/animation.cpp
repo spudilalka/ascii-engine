@@ -42,9 +42,15 @@ DensityLookup makeDensityLookup(const GlyphAtlas& atlas)
 
 FrameSchedule::FrameSchedule(int fps, Instant start) : deadline_(start), resumed_(start)
 {
+    setFps(fps, start);
+}
+
+void FrameSchedule::setFps(int fps, Instant now)
+{
     if (fps < 1 || fps > 120) {
         throw std::invalid_argument("Frame rate must be in [1,120]");
     }
+    deadline_ = now;
     period_ = std::chrono::round<Clock::duration>(std::chrono::duration<double>{1.0 / fps});
 }
 

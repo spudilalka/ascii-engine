@@ -85,3 +85,22 @@ All four runs had two draws per swap and zero new texture allocations, subimage 
 In a separate Water run, a pause lasting 2.6001 seconds produced zero swaps and used 1.41 ms of process CPU. A synthetic click during the pause left the four impulses and shader time unchanged on resume. In one preview process, activation from Flow to Water took 0.403 ms, two successful shader edits reloaded in 20.063 and 2.456 ms, and a newly discovered scene activated in 1.999 ms. These are individual host measurements including file reads, expansion, compilation/link and uniform setup. Driver cache state was uncontrolled. One intentional compiler error left the previously rendered uniform background intact, with identical pixel sums before and after the failed reload.
 
 A cross-check with the original TASK-006 probe and its two-second window at 60 FPS measured 0.1228 ms on the GPU for interactive Flow (zero waves) and 0.1250 ms for combined Water (16 waves) on the final Release executable. Both match their short historical means within 0.001 ms. The longer-window discrepancy remains unexplained. A repeat of the live editing workflow after final program validation measured 0.414 ms for the Flow-to-Water switch, 0.165 and 0.174 ms for successful reloads, and 0.118 ms for switching to the newly added scene.
+
+## Local control overhead (TASK-008)
+
+Release on NVIDIA GeForce GTX 1660 SUPER, driver 615.78.08, Hyprland Wayland and GLES 3.2. The preview ran Flow with interaction disabled at 1920 × 1080, Liberation Mono Regular 16 px, and a 174 × 56 grid. The active and inactive IPC configurations used the same executable and had no connected clients. A test-only preload probe timed successful swaps, process CPU time, elapsed host frame time from the scene framebuffer bind through swap, and GPU elapsed time across both draws with nonblocking EXT_disjoint_timer_query. Each sample lasted approximately 20 seconds. GPU clocks and P-states were sampled with nvidia-smi at three points per run.
+
+| Target | IPC | Swaps / second | CPU (% of one core) | Host frame p50 / p95 / p99 (ms) | GPU mean (ms) | Graphics clock samples (MHz) |
+| ---: | --- | ---: | ---: | --- | ---: | --- |
+| 30 | off | 29.9996 | 0.7097 | 0.1026 / 0.1877 / 0.2715 | 0.488 | 360, 600, 375 |
+| 30 | on | 30.0003 | 0.6292 | 0.0908 / 0.1655 / 0.1909 | 0.6396 | 360, 360, 360 |
+| 60 | off | 60.0022 | 1.1863 | 0.0816 / 0.1549 / 0.2045 | 0.5489 | 450, 360, 435 |
+| 60 | on | 59.9977 | 1.2782 | 1.4726 / 1.8015 / 4.5498 | 0.602 | 1530, 540, 465 |
+| 60 | on-repeat | 59.9997 | 1.2882 | 0.4432 / 0.7385 / 0.8618 | 0.7231 | 450, 480, 465 |
+| 60 | off-repeat | 58.8519 | 1.333 | 0.1044 / 0.1679 / 0.2457 | 0.5106 | 450, 795, 360 |
+
+Five samples averaged the selected submission rate. The 60 FPS repeat with IPC disabled included a single 406 ms gap between successful swaps and averaged 58.85 submissions/s. The probe counted two draws per swap, with zero new texture allocations, uploads or framebuffer creations during each sample. Frames measure application submissions. Swap timing and GPU clocks varied across runs, including P0 in one 60 FPS IPC sample. The reverse-order 60 FPS repeat reduced the host frame p95 observed with IPC enabled. The samples do not isolate IPC cost from driver and desktop variance.
+
+A separate paused run recorded zero swaps in about 2.60 seconds in both configurations. Process CPU time increased by 0.442 ms with IPC disabled and 0.391 ms with IPC enabled. The pause probe delivered a synthetic click and resumed from the last phase.
+
+The integration driver measured connect, request and response time on a running preview. The final 64 sequential state queries yielded p50 0.133 ms, p95 0.333 ms and max 9.551 ms. Four simultaneous clients completed 160 state queries with p50 0.336 ms, p95 8.648 ms and max 10.253 ms. There were no rejected or lost responses in either series. Another run measured p95 0.202 ms sequentially and 0.389 ms under the same burst, illustrating scheduling variance. These latency measurements include dispatch on the SDL thread and exclude CLI process startup. A separate socket test deliberately fills the command queue and verifies the busy response.

@@ -1,5 +1,6 @@
 #include "scene_preview.hpp"
-#include "scene/flow_scene.hpp"
+#include "control/runtime.hpp"
+#include "control/socket.hpp"
 #include "render/gl_error.hpp"
 
 #include <SDL3/SDL.h>
@@ -12,7 +13,6 @@ namespace ascii_engine {
 namespace {
 
 struct WindowState {
-    bool paused{};
     bool redraw = true;
     bool geometryChanged = true;
     bool drawable{};
@@ -37,9 +37,10 @@ std::optional<Button> mouseButton(Uint8 value)
         return {};
     }
 }
-bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& interaction, double seconds)
+bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& interaction, double seconds,
+                 bool paused)
 {
-    const bool accepting = state.drawable && !state.paused && !state.suspended && state.size != GridSize{};
+    const bool accepting = state.drawable && !paused && !state.suspended && state.size != GridSize{};
     switch (event.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -71,19 +72,6 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
         if (event.key.key == SDLK_ESCAPE) {
             return false;
         }
-        if (event.key.key == SDLK_SPACE && !event.key.repeat) {
-            state.paused = !state.paused;
-            interaction.cancelInput();
-            state.refreshPointer = true;
-        } else if (!event.key.repeat && accepting) {
-            constexpr std::array<SDL_Keycode, 5> keys{SDLK_H,SDLK_M,SDLK_C,SDLK_B,SDLK_R};
-            auto it=std::ranges::find(keys,event.key.key);
-            if(it!=keys.end()){
-                auto& value=interaction.config.enabled[it-keys.begin()];
-                value=!value;
-            }
-            state.refreshPointer = true;
-        }
         break;
     case SDL_EVENT_WINDOW_EXPOSED:
     case SDL_EVENT_WINDOW_RESIZED:
@@ -106,100 +94,56 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
     return true;
 }
 
-enum class Edit { Other, Handled, Redraw, ResetInput };
-
-struct Library {
-    fs::path root;
-    Catalog scenes;
-    size_t selected{};
-    std::optional<Preset> overrideProfile;
-
-    Edit key(SDL_Keycode key, FlowScene& scene, Interaction& input)
-    {
-        const auto& active = scene.active();
-        if (key == SDLK_F6) {
-            try {
-                scenes = discover(root);
-                std::cout << "Discovered " << scenes.size() << " scenes\n";
-            } catch (const std::exception& e) {
-                std::cerr << e.what() << '\n';
-            }
-            return Edit::Handled;
-        }
-        if (key == SDLK_TAB || key == SDLK_MINUS || key == SDLK_EQUALS || key == SDLK_HOME) {
-            if (active.parameters.empty())
-                return Edit::Handled;
-            if (key == SDLK_TAB) {
-                selected = (selected + 1) % active.parameters.size();
-                std::cout << "Parameter: " << active.parameters[selected].label << '\n';
-                return Edit::Handled;
-            }
-            if (key == SDLK_HOME)
-                scene.resetParameters();
-            else
-                scene.adjustParameter(selected, key == SDLK_MINUS ? -1 : 1);
-            return Edit::Redraw;
-        }
-        const bool reload = key == SDLK_F5;
-        const Package* target = &active;
-        auto profile = overrideProfile;
-        if (!reload) {
-            auto it = scenes.end();
-            switch (key) {
-            case SDLK_0:
-            case SDLK_1:
-            case SDLK_2:
-                it = scenes.find(key == SDLK_1 ? "water" : "flow");
-                profile = key == SDLK_0 ? Preset::None : key == SDLK_1 ? Preset::Water : Preset::Flow;
-                break;
-            case SDLK_PAGEUP:
-            case SDLK_PAGEDOWN:
-                if (!scenes.empty()) {
-                    if (key == SDLK_PAGEDOWN) {
-                        it = scenes.upper_bound(active.id);
-                        if (it == scenes.end())
-                            it = scenes.begin();
-                    } else {
-                        it = scenes.lower_bound(active.id);
-                        if (it == scenes.begin())
-                            it = scenes.end();
-                        --it;
-                    }
-                }
-                profile.reset();
-                break;
-            default:
-                return Edit::Other;
-            }
-            if (it == scenes.end()) {
-                std::cerr << "Requested scene unavailable\n";
-                return Edit::Handled;
-            }
-            target = &it->second;
-        }
-        const auto start = FrameSchedule::Clock::now();
-        if (!scene.activate(*target, reload)) {
-            std::cerr << "Keeping scene " << active.id << '\n';
-            return Edit::Handled;
-        }
-        selected = 0;
-        overrideProfile = profile;
-        const auto desired = profile.value_or(scene.active().interaction);
-        const auto ms =
-            std::chrono::duration<double, std::milli>(FrameSchedule::Clock::now() - start).count();
-        std::cout << (reload ? "Reloaded " : "Switched to ") << scene.active().id << " in " << ms << " ms"
-                  << std::endl;
-        if (reload && desired == input.config.preset)
-            return Edit::Redraw;
-        input.switchPreset(desired);
-        return Edit::ResetInput;
+bool commandKey(SDL_Keycode key, RuntimeControl& runtime)
+{
+    switch (key) {
+    case SDLK_SPACE:
+        runtime.setPaused(!runtime.paused);
+        break;
+    case SDLK_F5:
+        runtime.reload();
+        break;
+    case SDLK_F6:
+        runtime.rescan();
+        break;
+    case SDLK_PAGEUP:
+    case SDLK_PAGEDOWN:
+        runtime.cycle(key == SDLK_PAGEDOWN);
+        break;
+    case SDLK_TAB:
+        runtime.chooseParameter();
+        break;
+    case SDLK_MINUS:
+    case SDLK_EQUALS:
+        runtime.adjustParameter(key == SDLK_MINUS ? -1 : 1);
+        break;
+    case SDLK_HOME:
+        runtime.resetParameters();
+        break;
+    case SDLK_0:
+        runtime.select("flow", Preset::None);
+        break;
+    case SDLK_1:
+        runtime.select("water", Preset::Water);
+        break;
+    case SDLK_2:
+        runtime.select("flow", Preset::Flow);
+        break;
+    default: {
+        constexpr std::array<SDL_Keycode, 5> keys{SDLK_H, SDLK_M, SDLK_C, SDLK_B, SDLK_R};
+        auto it = std::ranges::find(keys, key);
+        if (it == keys.end())
+            return false;
+        runtime.toggleTrigger(it - keys.begin());
+        break;
     }
-};
+    }
+    return true;
+}
 
 } // namespace
 
-int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettings& settings,
-                    GridColors colors, bool smokeTest)
+int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions& options, bool smokeTest)
 {
     using Clock = FrameSchedule::Clock;
     using namespace std::chrono;
@@ -207,34 +151,40 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettin
     const int cellHeight = atlas.cellHeight;
     AsciiGridRenderer renderer;
     FlowScene scene;
-    auto root = settings.sceneDirectory.empty() ? defaultScenes() : fs::path(settings.sceneDirectory);
-    Library library{root, discover(root), 0, {}};
-    auto id=settings.sceneId;
-    if (id.empty())
-        id = settings.interaction.preset == Preset::Water ? "water" : "flow";
-    auto initial = library.scenes.find(id);
-    if (initial == library.scenes.end()) {
-        std::cerr << "Unknown scene: " << id << '\n';
+    const auto& settings = *options.scene;
+    RuntimeControl runtime(scene, settings, options.sceneColors);
+    if (!renderer.initialize(atlas))
         return EXIT_FAILURE;
-    }
-    if (settings.explicitInteraction || settings.sceneId.empty())
-        library.overrideProfile = settings.interaction.preset;
-    if (!renderer.initialize(atlas) || !scene.initialize(atlas, settings.scale, initial->second)) {
-        return EXIT_FAILURE;
-    }
+    runtime.initialize(atlas);
     atlas = {};
+    runtime.font = options.fontPath;
+    runtime.fontSize = options.fontPixels;
+    auto& interaction = runtime.interaction;
+    std::unique_ptr<ipc::Server> server;
+    Uint32 wakeEvent{};
+    if (!settings.ipcInstance.empty()) {
+        wakeEvent = SDL_RegisterEvents(1);
+        if (!wakeEvent)
+            throw std::runtime_error(SDL_GetError());
+        const auto path = ipc::endpoint(settings.ipcInstance, true);
+        server = std::make_unique<ipc::Server>(path, [wakeEvent] {
+            SDL_Event event{};
+            event.type = wakeEvent;
+            return SDL_PushEvent(&event);
+        });
+        std::cout << "IPC socket " << path << std::endl;
+    }
     std::cout << "Scene: " << scene.active().id << ", target " << settings.fps << " FPS, speed "
               << settings.speed << ", scale " << settings.scale << '\n';
 
     WindowState state;
-    Interaction interaction(settings.interaction);
-    interaction.switchPreset(library.overrideProfile.value_or(scene.active().interaction));
     bool gridDirty = true;
     Interaction lastPresented = interaction;
     InteractionFrame visible;
     visible.preset = interaction.config.preset;
     const auto start = Clock::now();
-    FrameSchedule schedule(settings.fps, start);
+    int scheduledFps = runtime.fps;
+    FrameSchedule schedule(scheduledFps, start);
     auto lastSample = start;
     int smokeFrames = 0;
     bool reported = false;
@@ -259,14 +209,23 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettin
             state.suspended = !state.drawable;
             state.refreshPointer = true;
             if (!state.drawable || state.size == GridSize{}) {
+                const auto config = interaction.config;
                 interaction = lastPresented;
+                interaction.config = config;
                 interaction.cancelInput();
             }
+            runtime.width = state.width;
+            runtime.height = state.height;
+            runtime.grid = state.size;
             state.geometryChanged = false;
         }
 
         const auto now = Clock::now();
-        const bool animate = state.drawable && state.size != GridSize{} && !state.paused;
+        if (runtime.fps != scheduledFps) {
+            scheduledFps = runtime.fps;
+            schedule.setFps(scheduledFps, now);
+        }
+        const bool animate = state.drawable && state.size != GridSize{} && !runtime.paused;
         if (smokeTest && (!animate || now - start > seconds{5})) {
             std::cerr << "Scene smoke test needs a drawable grid and three frames within five seconds.\n";
             return EXIT_FAILURE;
@@ -287,13 +246,13 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettin
                 }
                 visible = interaction.frame(seconds);
             }
-            const double t = seconds * settings.speed;
+            const double t = runtime.sceneTime(seconds);
             if ((animate || gridDirty || scene.grid().size != state.size) &&
                 !scene.generate(state.size, t, visible, interaction.config, seconds)) {
                 return EXIT_FAILURE;
             }
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            renderer.draw(state.width, state.height, colors, scene.grid());
+            renderer.draw(state.width, state.height, runtime.colors, scene.grid());
             if (!checkGlError("Drawing animated glyphs") || !SDL_GL_SwapWindow(window)) {
                 std::cerr << "Scene presentation failed: " << SDL_GetError() << '\n';
                 return EXIT_FAILURE;
@@ -301,7 +260,8 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettin
             if (!reported && state.size != GridSize{}) {
                 std::cout << "Scene framebuffer complete: GL_R8UI " << state.size.columns << 'x'
                           << state.size.rows << ", " << *gridByteCount(state.size) << " bytes, output "
-                          << state.width << 'x' << state.height << " pixels\n" << std::flush;
+                          << state.width << 'x' << state.height << " pixels\n"
+                          << std::flush;
                 reported = true;
             }
             if (smokeTest && ++smokeFrames == 3) {
@@ -310,6 +270,7 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettin
             }
             if (animate)
                 lastPresented = interaction;
+            runtime.sampleSeconds = seconds;
             lastSample = now;
             schedule.submitted(now);
             state.redraw = false;
@@ -329,27 +290,43 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettin
             }
         }
         for (int n = 0; received && n < 64; ++n) {
-            const bool wasAccepting = !state.paused && !state.suspended;
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-                auto edit = library.key(event.key.key, scene, interaction);
-                if (edit == Edit::Redraw || edit == Edit::ResetInput)
-                    state.redraw = gridDirty = true;
-                if (edit == Edit::ResetInput) {
-                    visible = interaction.frame(schedule.seconds(Clock::now()));
-                    lastPresented = interaction;
-                    state.refreshPointer = true;
+            const bool wasPaused = runtime.paused;
+            bool handled = false;
+            if (server && event.type == wakeEvent) {
+                server->dispatchOne([&](const Json::Value& request) { return runtime.request(request); });
+                handled = true;
+            } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                try {
+                    handled = commandKey(event.key.key, runtime);
+                } catch (const std::exception& error) {
+                    std::cerr << error.what() << '\n';
+                    handled = true;
                 }
-                if (edit != Edit::Other)
-                    break;
             }
-            if (!handleEvent(event, state, interaction, schedule.seconds(Clock::now()))) {
+            if (!handled &&
+                !handleEvent(event, state, interaction, schedule.seconds(Clock::now()), runtime.paused))
                 return smokeTest ? EXIT_FAILURE : EXIT_SUCCESS;
+            if (runtime.resetInput) {
+                visible = interaction.frame(runtime.sampleSeconds);
+                lastPresented = interaction;
+                state.refreshPointer = true;
+                runtime.resetInput = false;
             }
-            if (wasAccepting && (state.paused || state.suspended)) {
-                // Events since the last submission may be newer than the frozen clock.
+            if (runtime.dirty) {
+                state.redraw = gridDirty = true;
+                runtime.dirty = false;
+            }
+            if ((!wasPaused && runtime.paused) || state.suspended) {
+                // Keep control settings while restoring the last visible simulation.
+                const auto config = interaction.config;
                 interaction = lastPresented;
+                interaction.config = config;
                 interaction.cancelInput();
             }
+            if (wasPaused != runtime.paused)
+                state.refreshPointer = true;
+            if (handled)
+                break; // Bound expensive commands between scheduling checks.
             if (state.geometryChanged)
                 break; // Map subsequent events using the new pixel size.
             received = n < 63 && SDL_PollEvent(&event);

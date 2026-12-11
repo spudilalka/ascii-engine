@@ -33,3 +33,10 @@ The current field receives time and pointer history but cannot retain an individ
 Other original scene concepts include Fireflies, an interactive creature, a miniature solar system, a black hole, a rainy city, procedural terrain and image disintegration.
 
 **ASCII Studio** is a planned application in a separate process. Its library would select scenes and generate live controls from manifest types, labels, ranges and steps. It would edit input bindings, palettes, fonts and glyph sets, display a live preview and performance statistics, save presets, and edit and reload shaders. Future IPC would address a running preview or wallpaper. The renderer remains independent of Qt and other GUI frameworks.
+
+
+### Koi Pond preparation (TASK-009)
+
+Start with a bounded CPU simulation selected by a package capability. Keep deterministic fish positions, velocities and headings in renderer-owned scene state. Advance a fixed-step clock with a bounded catch-up budget and pause it with the scene. Use time-based steering for autonomous movement, pointer avoidance and click attraction. Preserve the existing trigger bindings and impulses. Emit a compact fish transform array for the first GPU pass so the package can shade animated bodies and tails, the cursor trail and water in a single grid render. Add typed controls for fish count, speed and interaction strength, and define switch/reload migration rules for compatible simulation versions.
+
+A data-driven built-in simulation can expose tuning and choose behaviors through the manifest while keeping ownership and limits predictable. GPU feedback would require persistent textures, extra passes, resize and reload migration, and a separate timing discussion. Restricted scripting would add a runtime, determinism requirements, error isolation and a resource budget. Start with one bounded built-in simulation and evaluate those extensions after its workload and authoring needs are known. The stateless GLSL field used today cannot retain fish positions or velocities between frames.

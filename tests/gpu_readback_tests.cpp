@@ -1,3 +1,4 @@
+#include "control/runtime.hpp"
 #include "font/glyph_atlas.hpp"
 #include "render/ascii_grid_renderer.hpp"
 #include "render/atlas_preview.hpp"
@@ -392,6 +393,44 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
             "Reload lost value or failed to update pixels");
 }
 
+void verifyRuntime(const GlyphAtlas& atlas, const char* font)
+{
+    FlowScene scene;
+    AnimationSettings settings;
+    RuntimeControl runtime(scene, settings, {});
+    runtime.initialize(atlas);
+    runtime.font = font;
+    runtime.fontSize = 24;
+    runtime.width = 320;
+    runtime.height = 240;
+    runtime.grid = completeCells(320, 240, atlas.cellWidth, atlas.cellHeight);
+    auto call = [&](const char* name, Json::Value args = ipc::object({})) {
+        return runtime.request(ipc::object({{"id", "fixture"}, {"command", name}, {"args", args}}));
+    };
+    const auto before = call("get-state")["result"];
+    require(before["scene"]["id"] == "flow" && before["font"]["cellWidth"].asInt() == atlas.cellWidth &&
+            before["grid"]["columns"].asInt() == runtime.grid.columns, "Initial runtime snapshot");
+    require(!call("set-scene", ipc::object({{"id", "missing"}}))["ok"].asBool() &&
+            call("get-state")["result"] == before, "Rejected scene changed state");
+    require(call("set-scene", ipc::object({{"id", "orbit"}}))["ok"].asBool(), "Runtime scene switch");
+    require(call("pause")["ok"].asBool() &&
+            call("set-parameter", ipc::object({{"id", "reverse"}, {"value", true}}))["ok"].asBool(),
+            "Runtime boolean edit while paused");
+    require(!call("set-parameter", ipc::object({{"id", "bands"}, {"value", 50}}))["ok"].asBool(),
+            "Out-of-range runtime parameter");
+    const auto after = call("get-state")["result"];
+    require(after["paused"].asBool() && after["parameters"][0]["value"].asInt() == 8 &&
+            after["parameters"][1]["value"].asBool() && before["scene"]["id"] == "flow",
+            "Typed parameters and independent snapshots");
+    runtime.sampleSeconds = 6;
+    const double phase = runtime.sceneTime(6);
+    require(call("set-speed", ipc::object({{"value", .8}}))["ok"].asBool() &&
+            std::abs(runtime.sceneTime(6) - phase) < 1e-8 &&
+            std::abs(runtime.sceneTime(7) - phase - .8) < 1e-8, "Speed change jumps in time");
+    require(call("set-fps", ipc::object({{"value", 60}}))["ok"].asBool() && runtime.fps == 60,
+            "Runtime target FPS");
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -406,6 +445,7 @@ int main(int argc, char* argv[])
         verifyAtlas(atlas, target);
         verifyGrid(atlas, target);
         verifyFlow(atlas, target);
+        verifyRuntime(atlas, argv[1]);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

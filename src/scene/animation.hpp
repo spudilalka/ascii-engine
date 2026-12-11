@@ -14,7 +14,7 @@ struct AnimationSettings {
     float speed = 0.5F;
     float scale = 1.0F;
     InteractionConfig interaction;
-    std::string sceneId, sceneDirectory;
+    std::string sceneId, sceneDirectory, ipcInstance;
     bool explicitInteraction{};
 };
 
@@ -31,6 +31,7 @@ public:
     using Clock = std::chrono::steady_clock;
     using Instant = Clock::time_point;
     FrameSchedule(int fps, Instant start);
+    void setFps(int fps, Instant now);
     double seconds(Instant now) const;
     void setRunning(bool running, Instant now);
     bool running() const { return running_; }

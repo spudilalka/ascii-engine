@@ -10,6 +10,6 @@
 8. **Comprehensive performance and power benchmarking — deferred.** Establish reproducible GPU, CPU, power, memory and frame pacing baselines. Continue regression measurements at each milestone.
 9. **Native Wayland wallpaper integration.** Validate background-layer surfaces and compositor pacing where the protocol is available.
 10. **Audio input and FFT.** Capture audio and expose spectrum data to scenes while measuring latency and CPU use.
-11. **IPC and external controls.** Add machine-local scene and runtime controls.
+11. **IPC and external controls — complete for preview (TASK-008).** Enable local, same-user scene and rendering controls, plus typed state snapshots for ASCII Studio.
 12. **Multi-monitor support.** Validate per-output sizing, scaling, timing, and monitor hotplug.
 13. **Optional settings application.** Evaluate a separate settings interface once configuration and external controls stabilize.
