@@ -24,7 +24,7 @@ target_include_directories(ascii-glyph-atlas PUBLIC src)
 target_link_libraries(ascii-glyph-atlas PRIVATE Freetype::Freetype)
 configure_ascii_target(ascii-glyph-atlas)
 
-add_library(ascii-grid STATIC src/grid/ascii_grid.cpp src/grid/test_patterns.cpp)
+add_library(ascii-grid STATIC src/grid/ascii_grid.cpp src/grid/test_patterns.cpp src/scene/animation.cpp)
 target_include_directories(ascii-grid PUBLIC src)
 configure_ascii_target(ascii-grid)
 
@@ -32,12 +32,13 @@ add_library(ascii-render STATIC
     src/render/ascii_grid_renderer.cpp
     src/render/atlas_preview.cpp
     src/render/glyph_texture.cpp
+    src/scene/flow_scene.cpp
     src/render/shader_program.cpp
 )
 target_link_libraries(ascii-render PUBLIC ascii-grid PkgConfig::GLES)
 configure_ascii_target(ascii-render)
 
-add_executable(ascii-engine src/main.cpp src/preview.cpp)
+add_executable(ascii-engine src/main.cpp src/preview.cpp src/scene_preview.cpp)
 target_link_libraries(ascii-engine PRIVATE SDL3::SDL3 ascii-render ascii-glyph-atlas)
 configure_ascii_target(ascii-engine)
 
@@ -57,7 +58,11 @@ if(BUILD_TESTING)
     target_link_libraries(ascii-grid-tests PRIVATE ascii-grid)
     configure_ascii_target(ascii-grid-tests)
     add_test(NAME ascii-grid COMMAND ascii-grid-tests)
-    set_tests_properties(glyph-bitmap glyph-atlas ascii-grid PROPERTIES LABELS cpu)
+    add_executable(animation-tests tests/animation_tests.cpp)
+    target_link_libraries(animation-tests PRIVATE ascii-grid)
+    configure_ascii_target(animation-tests)
+    add_test(NAME scene-animation COMMAND animation-tests)
+    set_tests_properties(glyph-bitmap glyph-atlas ascii-grid scene-animation PROPERTIES LABELS cpu)
 
     option(ASCII_ENGINE_GPU_TESTS "Enable GPU readback tests in a real Wayland session" OFF)
     if(ASCII_ENGINE_GPU_TESTS)

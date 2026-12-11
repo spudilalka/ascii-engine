@@ -1,4 +1,5 @@
 #include "preview.hpp"
+#include "scene_preview.hpp"
 
 #include "font/glyph_atlas.hpp"
 #include "render/atlas_preview.hpp"
@@ -372,6 +373,9 @@ int runPreview(bool smokeTest, const PreviewOptions* options)
     }
 
     configureSwapInterval();
+    if (options && options->scene) {
+        return runScenePreview(window.get(), *cpuAtlas, *options->scene, options->sceneColors, smokeTest);
+    }
     std::optional<AtlasPreview> atlas;
     std::optional<GridPreview> grid;
     if (cpuAtlas) {

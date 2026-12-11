@@ -1,0 +1,43 @@
+#pragma once
+
+#include "grid/test_patterns.hpp"
+
+#include <chrono>
+#include <string_view>
+
+namespace ascii_engine {
+
+struct AnimationSettings {
+    int fps = 30;
+    float speed = 0.5F;
+    float scale = 1.0F;
+};
+
+std::optional<int> parseFps(std::string_view value);
+std::optional<float> parseSpeed(std::string_view value);
+std::optional<float> parseScale(std::string_view value);
+
+inline constexpr int densityLevels = 64;
+using DensityLookup = std::array<unsigned int, densityLevels>;
+DensityLookup makeDensityLookup(const GlyphAtlas& atlas);
+
+class FrameSchedule {
+public:
+    using Clock = std::chrono::steady_clock;
+    using Instant = Clock::time_point;
+    FrameSchedule(int fps, Instant start);
+    double seconds(Instant now) const;
+    void setRunning(bool running, Instant now);
+    bool running() const { return running_; }
+    Instant deadline() const { return deadline_; }
+    void submitted(Instant frameStart);
+
+private:
+    Clock::duration period_;
+    Instant deadline_;
+    Instant resumed_;
+    Clock::duration accumulated_{};
+    bool running_ = true;
+};
+
+} // namespace ascii_engine

@@ -2,6 +2,8 @@
 #include "render/ascii_grid_renderer.hpp"
 #include "render/atlas_preview.hpp"
 
+#include "scene/flow_scene.hpp"
+#include <numbers>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -232,6 +234,76 @@ void verifyGrid(const GlyphAtlas& atlas, ReadbackTarget& target)
           {external.name, {1, 1}});
 }
 
+
+void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
+{
+    FlowScene scene;
+    AsciiGridRenderer renderer;
+    require(renderer.initialize(atlas) && scene.initialize(atlas, 1.25F), "Flow initialization failed");
+    const auto lookup = makeDensityLookup(atlas);
+    const auto readGrid = [&](GridSize size, double t) {
+        require(scene.generate(size, t), "Flow generation failed");
+        const auto view = scene.grid();
+        require(view.name && view.size == size, "Generated grid dimensions differ");
+        GLuint readFbo{};
+        glGenFramebuffers(1, &readFbo);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, view.name, 0);
+        require(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+                "Integer read framebuffer is incomplete");
+        // GLES 3 guarantees RGBA_INTEGER / UNSIGNED_INT for unsigned integer color buffers.
+        std::vector<GLuint> rgba(*gridByteCount(size) * 4);
+        glReadPixels(0, 0, size.columns, size.rows, GL_RGBA_INTEGER, GL_UNSIGNED_INT, rgba.data());
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &readFbo);
+        require(glGetError() == GL_NO_ERROR, "Reading integer scene attachment failed");
+
+        std::vector<GLuint> indices;
+        const double w = size.columns * atlas.cellWidth;
+        const double h = size.rows * atlas.cellHeight;
+        constexpr double tau = 2 * std::numbers::pi;
+        for (int y = 0; y < size.rows; ++y) {
+            for (int x = 0; x < size.columns; ++x) {
+                const double px = ((x + 0.5) * atlas.cellWidth - w / 2) * 1.25 / std::min(w, h);
+                const double py = ((y + 0.5) * atlas.cellHeight - h / 2) * 1.25 / std::min(w, h);
+                const double phase = 2 * py + 0.45 * std::sin(tau * (1.2 * px + 0.10 * t)) +
+                                     0.30 * std::cos(tau * (px - py - 0.15 * t)) + 0.20 * t;
+                const double bin = 63 * (0.5 + 0.5 * std::sin(tau * phase));
+                const auto value = rgba[4 * (y * size.columns + x)];
+                require(value < asciiGlyphCount, "Invalid procedural glyph index");
+                // Near a half-bin, allow float transcendental rounding on either side.
+                const auto low = std::clamp(std::lround(bin - 0.0001), 0L, 63L);
+                const auto high = std::clamp(std::lround(bin + 0.0001), 0L, 63L);
+                require(value == lookup[low] || value == lookup[high], "Flow formula or orientation differs");
+                indices.push_back(value);
+            }
+        }
+        return indices;
+    };
+
+    const GridSize size{17, 11};
+    const auto first = readGrid(size, 0.75);
+    require(first == readGrid(size, 0.75), "Fixed-time scene changed");
+    const auto later = readGrid(size, 2.5);
+    require(first != later, "Animation did not change the grid");
+    const int width = size.columns * atlas.cellWidth;
+    const int height = size.rows * atlas.cellHeight;
+    target.resize(width, height);
+    renderer.draw(width, height, {{224, 90, 51}, {16, 32, 64}}, scene.grid());
+    compareFrame(width, height, [&](int x, int y) {
+        const auto index = later[(y / atlas.cellHeight) * size.columns + x / atlas.cellWidth];
+        const auto& glyph = atlas.glyphs[index];
+        const int coverage = atlas.pixels[(glyph.y + y % atlas.cellHeight) * atlas.width +
+                                         glyph.x + x % atlas.cellWidth];
+        const auto mix = [coverage](int a, int b) {
+            return static_cast<int>(std::lround(a + (b - a) * coverage / 255.0));
+        };
+        return std::array<int, 3>{mix(16, 224), mix(32, 90), mix(64, 51)};
+    }, "Animated borrowed grid with custom colors");
+    require(scene.generate({}, 3) && scene.grid().size == GridSize{}, "Empty procedural grid failed");
+    require(readGrid({7, 19}, 4).size() == 133, "Resized integer grid failed");
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -245,6 +317,7 @@ int main(int argc, char* argv[])
         ReadbackTarget target;
         verifyAtlas(atlas, target);
         verifyGrid(atlas, target);
+        verifyFlow(atlas, target);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

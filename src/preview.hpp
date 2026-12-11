@@ -1,6 +1,6 @@
 #pragma once
 
-#include "grid/test_patterns.hpp"
+#include "scene/animation.hpp"
 
 #include <optional>
 #include <string>
@@ -16,6 +16,8 @@ struct PreviewOptions {
     std::string fontPath;
     int fontPixels;
     std::optional<GridOptions> grid;
+    std::optional<AnimationSettings> scene;
+    GridColors sceneColors;
 };
 
 int runPreview(bool smokeTest, const PreviewOptions* options = nullptr);

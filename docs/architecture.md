@@ -1,12 +1,12 @@
 # Preliminary architecture
 
-The proposed rendering design is subject to experimental verification. The current preview has validated native Wayland window creation, an accelerated GLES context, grayscale atlas sampling, and buffer swaps on one development system. The GPU grid renderer has also been tested against a CPU pixel reference. Later milestones will test procedural grid producers, frame pacing, and wallpaper protocol support.
+The proposed rendering design is subject to experimental verification. The current preview has validated native Wayland window creation, an accelerated GLES context, grayscale atlas sampling, and buffer swaps on one development system. The GPU grid renderer has also been tested against a CPU pixel reference. The flow scene and its preview scheduler have also been verified on the development GPU. Native wallpaper protocol support remains a future milestone.
 
 ## Preview backend
 
 `src/preview.cpp` owns SDL initialization, the Wayland window, context creation, and event dispatch. SDL handles EGL and window presentation. `src/main.cpp` handles command-line options and calls the preview entry point, which exposes no SDL types. The future renderer can work with a current GLES context and framebuffer dimensions supplied by a platform backend. SDL-specific types and APIs stay in the temporary preview backend so a native layer-shell backend can provide those inputs later.
 
-The preview requests double-buffered OpenGL ES 3.0 with no depth, stencil, or multisample buffers. It verifies the runtime API and version and rejects known software renderers. It draws initially, then blocks in `SDL_WaitEvent` and draws on window changes or exposure. Each draw uses the framebuffer's current pixel size. Minimized or zero-area windows skip rendering, and an unsupported swap interval is reported as a warning.
+The preview requests double-buffered OpenGL ES 3.0 with no depth, stencil, or multisample buffers. It verifies the runtime API and version and rejects known software renderers. The static preview draws initially, then blocks in `SDL_WaitEvent` and draws on window changes or exposure. Each draw uses the framebuffer's current pixel size. Minimized or zero-area windows skip rendering, and an unsupported swap interval is reported as a warning.
 
 ## Glyph atlas
 
@@ -27,7 +27,7 @@ The CPU pixels are released after initialization. The static preview keeps the t
 
 ## ASCII grid rendering
 
-The current pipeline is a static CPU producer, a GL_R8UI grid texture, a GL_R8 glyph atlas, and a fullscreen fragment pass. The atlas and grid use a top-left origin. Each row-major grid byte holds a glyph index from 0 to 94, where index 0 is space and the index for another printable ASCII code point is its code point minus 32. The CPU checks dimensions, byte count and index range before upload. A 0 × 0 grid with no data draws only the background.
+The static pipeline is a CPU producer, a GL_R8UI grid texture, a GL_R8 glyph atlas, and a fullscreen fragment pass. The atlas and grid use a top-left origin. Each row-major grid byte holds a glyph index from 0 to 94, where index 0 is space and the index for another printable ASCII code point is its code point minus 32. The CPU checks dimensions, byte count and index range before upload. A 0 × 0 grid with no data draws only the background.
 
 The preview computes the complete-cell grid from the framebuffer pixel size and the atlas's logical cell dimensions. The complete cells are centered, with any odd remainder assigned to the right or bottom margin. A larger grid supplied to the renderer exposes its upper-left complete cells. Each cell uses one framebuffer pixel per logical atlas pixel, with no atlas padding between output cells.
 
@@ -37,12 +37,22 @@ The renderer accepts a span of CPU indices or borrows a compatible level-zero GL
 
 The mapping producer cycles through all 95 indices in row-major order. The wave evaluates a fixed trigonometric field once per cell. Its coordinates use each cell's physical width and height and a common scale based on the shorter grid side. The field's normalized level maps into the measured density range of the selected palette. The nearest measured density wins, with ties choosing the lower density and then the lower ASCII code point.
 
-## Rendering passes
+## Animated flow pipeline
 
-1. Produce a low-resolution grid with one glyph index per cell. The current preview uses static CPU patterns. A future procedural scene can provide a compatible GPU texture.
-2. Draw the grid at output resolution by sampling a pre-generated glyph atlas. Reuse the atlas across frames and rebuild it when the font, glyph set, or rasterization size changes.
+`FlowScene` owns an embedded GLSL ES 3.00 program, a framebuffer, and a level-zero `GL_R8UI` texture with one byte per cell. The preview destroys scene and renderer resources while the context is current. The scene API accepts complete-cell dimensions and scene time and exposes a borrowed texture view. It has no SDL or compositor dependency.
 
-This places expensive procedural work at grid resolution while preserving sharp glyphs at output resolution. Benchmark both passes separately because display-resolution glyph drawing still incurs fill and bandwidth costs.
+1. Bind the scene draw framebuffer, set the viewport to columns × rows, disable blending, depth, stencil and scissor tests, and draw one fullscreen triangle. Each fragment writes an unsigned atlas index. Attachment row zero represents the output's top row because the glyph pass fetches the grid using logical top-down coordinates. This shader has no texture samplers.
+2. Bind the window framebuffer, set its pixel viewport, and draw a second fullscreen triangle. The existing renderer fetches the borrowed grid and the `GL_R8` atlas and colors coverage and margins. Both passes cover their targets. A drawable with zero complete cells needs only a background clear.
+
+The scene validates dimensions, byte-count bounds and `GL_MAX_TEXTURE_SIZE` before allocating. It checks framebuffer completeness when attaching storage. The integer texture uses nearest filtering and clamp-to-edge sampling. Storage changes only when positive grid dimensions differ from the last allocation, and the framebuffer object survives resizes. The steady-state passes share the texture directly, without CPU grid uploads, readback, or explicit GPU synchronization.
+
+The field combines a vertical sine wave with horizontal and diagonal phase distortions. Cell centers are expressed in physical glyph pixels and normalized by the shorter grid extent on both axes. `scale` controls spatial frequency. The time uniform is active seconds multiplied by `speed`, wrapped at the common period of 20 scene seconds. At initialization, the CPU sorts the wave palette (` .:-=+*#%@`) by measured coverage, resolves each of 64 intensity bins to the nearest density, and uploads the atlas indices in one unsigned uniform array. Bin zero always selects space. The shader rounds the normalized field to the nearest bin.
+
+## Preview scheduling
+
+The animated loop uses a monotonic clock and absolute deadlines. It renders one due frame, advances the deadline by whole periods past its start time, and subtracts time spent drawing and swapping from the wait. Missed periods produce no catch-up batch. SDL waits for an event or the deadline rounded up to milliseconds. It handles at most 64 events before checking the clock again. Swap interval 1 remains requested. A blocking swap, the refresh rate, or compositor scheduling can reduce the achieved rate.
+
+Pausing freezes the last submitted time. An expose can draw the cached grid; a change in grid dimensions regenerates it at the frozen time. Resume continues from that sample. Hidden, minimized and zero-area drawables suspend submissions and timed waits. A sub-cell drawable can present its background on demand. The window system must report visibility changes: losing focus or being covered does not reliably signal invisibility on Wayland. A future native wallpaper backend can supply dimensions, active time and frame callbacks to the same two GLES passes.
 
 ## Rendering and platform responsibilities
 

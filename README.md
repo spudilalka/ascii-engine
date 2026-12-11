@@ -4,14 +4,14 @@ ascii-engine is a Linux project for a lightweight, GPU-accelerated ASCII wallpap
 
 ## Current status
 
-Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The preview redraws on window events. Animated scenes and wallpaper integration are future milestones.
+Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The animated flow preview generates a grid of glyph indices on the GPU and renders it through the same glyph renderer. Static previews redraw on window events. Native desktop wallpaper integration is a future milestone.
 
 ## Planned features
 
-- Procedural GLSL scenes, ASCII image conversion, and animated scene transitions.
+- Additional procedural GLSL scenes, ASCII image conversion, and animated scene transitions.
 - Mouse-driven and audio-reactive effects.
 - Configurable glyph sets, fonts, palettes, and scene parameters with live reloading.
-- Multiple monitors, adaptive rendering, and frame-rate limits.
+- Multiple monitors and adaptive rendering.
 
 ## Technical stack
 
@@ -68,6 +68,25 @@ timeout 15s ./build/release/ascii-engine --grid-smoke-test --font "$font"
 
 Both grid modes accept the same options. The default is the static wave at 16 px, which fits more complete cells in a preview window than the 24 px atlas inspection default. The mapping pattern repeats ASCII 32–126 across row boundaries. The wave selects glyphs by measured density from a small palette. Colors accept six hexadecimal digits without a prefix and default to foreground EBEBEB and background 141414. The grid is centered at native pixel scale and its remaining margins use the background color. A window too small for one complete cell shows just the background.
 
+## Animated flow preview
+
+```sh
+font=/usr/share/fonts/liberation/LiberationMono-Regular.ttf
+./build/release/ascii-engine --scene-preview --font "$font" --fps 30 --speed 0.5 --scale 1 --foreground EBEBEB --background 141414
+timeout 15s ./build/release/ascii-engine --scene-smoke-test --font "$font" --font-size 16 --fps 15
+```
+
+Space pauses and resumes the flow. Escape closes the window. Resize while paused to see the same wave phase on a different grid. The GPU evaluates the wave once per complete glyph cell. Foreground and background use six hexadecimal digits. The defaults are `EBEBEB` and `141414`.
+
+| Option | Range | Default | Effect |
+| --- | --- | --- | --- |
+| `--fps` | Integer 1–120 | 30 | Target submissions per second |
+| `--speed` | 0.01–8 | 0.5 | Scene seconds per active second |
+| `--scale` | 0.125–8 | 1 | Higher values pack more waves into the viewport |
+| `--font-size` | Integer 1–256 | 16 | Rasterization size in pixels, subject to font coverage |
+
+The smoke mode accepts `--font`, `--font-size`, and `--fps` and exits after three successful animated submissions. The GPU correctness test separately checks that the glyph indices change with time.
+
 ## CPU tests
 
 Configure each preset with a local font path and run CTest. The bitmap test needs no font. The font-backed test reports a configuration error if the font path is missing. Both tests run without a display.
@@ -92,7 +111,7 @@ cmake --build --preset release
 ctest --test-dir build/release -L gpu --verbose
 ```
 
-The test checks the atlas and grid renderers against CPU expectations in a linear RGBA8 framebuffer. One unit of variation per RGB channel is allowed for rounding and dithering. The grid cases cover an asymmetric fixture, custom colors, odd-sized margins, same-size updates, changed texture dimensions, a viewport smaller than a cell, empty grids, invalid indices, and a borrowed GPU texture. Wayland presentation is verified separately by the smoke modes.
+The test checks the atlas and grid renderers against CPU expectations in a linear RGBA8 framebuffer. One unit of variation per RGB channel is allowed for rounding and dithering. The grid cases cover an asymmetric fixture, custom colors, odd-sized margins, same-size updates, changed texture dimensions, a viewport smaller than a cell, empty grids, invalid indices, and a borrowed GPU texture. The flow test reads an asymmetric integer grid at two times, compares it with the analytical field and density table, repeats one sample for determinism, and checks the colored output and resized grid. Wayland presentation is verified separately by the smoke modes.
 
 ## Verified graphics runtime
 

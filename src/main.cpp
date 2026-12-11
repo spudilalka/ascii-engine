@@ -18,9 +18,13 @@ int optionError(std::string_view message, std::string_view option)
     return EXIT_FAILURE;
 }
 
-int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode)
+int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool sceneMode = false)
 {
-    PreviewOptions options{{}, gridMode ? defaultGridFontPixels : defaultFontPixels, {}};
+    PreviewOptions options{};
+    options.fontPixels = gridMode || sceneMode ? defaultGridFontPixels : defaultFontPixels;
+    std::optional<int> fps;
+    std::optional<float> speed;
+    std::optional<float> scale;
     bool sizeSeen = false;
     std::optional<GridPattern> pattern;
     std::optional<RgbColor> foreground;
@@ -30,7 +34,9 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode)
         const std::string_view key{argv[i]};
         const bool shared = key == "--font" || key == "--font-size";
         const bool gridOption = key == "--pattern" || key == "--foreground" || key == "--background";
-        if (!shared && !(gridMode && gridOption)) {
+        const bool sceneOption = key == "--fps" || (!smokeTest && (key == "--speed" || key == "--scale" ||
+                                key == "--foreground" || key == "--background"));
+        if (!shared && !(gridMode && gridOption) && !(sceneMode && sceneOption)) {
             return optionError("Unknown or conflicting preview option", key);
         }
         if (i + 1 == argc || std::string_view{argv[i + 1]}.starts_with("--") || argv[i + 1][0] == '\0') {
@@ -55,6 +61,24 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode)
                 std::cerr << "Invalid --font-size '" << value << "'. Expected an integer from "
                           << minFontPixels << " to " << maxFontPixels << ".\n";
                 return EXIT_FAILURE;
+            }
+        } else if (key == "--fps") {
+            if (fps) {
+                return optionError("Repeated option", key);
+            }
+            fps = parseFps(value);
+            if (!fps) {
+                return optionError("Expected integer FPS from 1 to 120, got", value);
+            }
+        } else if (key == "--speed" || key == "--scale") {
+            auto& parameter = key == "--speed" ? speed : scale;
+            if (parameter) {
+                return optionError("Repeated option", key);
+            }
+            parameter = key == "--speed" ? parseSpeed(value) : parseScale(value);
+            if (!parameter) {
+                return optionError(key == "--speed" ? "Expected speed from 0.01 to 8, got" :
+                                   "Expected scale from 0.125 to 8, got", value);
             }
         } else if (key == "--pattern") {
             if (pattern) {
@@ -81,6 +105,14 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode)
     if (options.fontPath.empty()) {
         return optionError("Missing required option", "--font");
     }
+    if (sceneMode) {
+        auto& settings = options.scene.emplace();
+        settings.fps = fps.value_or(settings.fps);
+        settings.speed = speed.value_or(settings.speed);
+        settings.scale = scale.value_or(settings.scale);
+        options.sceneColors.foreground = foreground.value_or(options.sceneColors.foreground);
+        options.sceneColors.background = background.value_or(options.sceneColors.background);
+    }
     if (gridMode) {
         GridOptions grid;
         grid.pattern = pattern.value_or(grid.pattern);
@@ -92,7 +124,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode)
     try {
         return runPreview(smokeTest, &options);
     } catch (const std::exception& error) {
-        std::cerr << (gridMode ? "Grid" : "Atlas") << " preview failed: " << error.what() << '\n';
+        std::cerr << (sceneMode ? "Scene" : (gridMode ? "Grid" : "Atlas")) << " preview failed: " << error.what() << '\n';
         return EXIT_FAILURE;
     }
 }
@@ -109,6 +141,9 @@ int main(int argc, char* argv[])
     if (option == "--atlas-preview" || option == "--atlas-smoke-test") {
         return runFontPreview(argc, argv, option == "--atlas-smoke-test", false);
     }
+    if (option == "--scene-preview" || option == "--scene-smoke-test") {
+        return runFontPreview(argc, argv, option == "--scene-smoke-test", false, true);
+    }
     if (option == "--grid-preview" || option == "--grid-smoke-test") {
         return runFontPreview(argc, argv, option == "--grid-smoke-test", true);
     }
@@ -124,9 +159,14 @@ int main(int argc, char* argv[])
                      "       ascii-engine --atlas-preview|--atlas-smoke-test --font PATH [--font-size PIXELS]\n"
                      "       ascii-engine --grid-preview|--grid-smoke-test --font PATH [--font-size PIXELS]\n"
                      "                    [--pattern mapping|wave] [--foreground RRGGBB] [--background RRGGBB]\n"
+                     "       ascii-engine --scene-preview --font PATH [--font-size PIXELS] [--fps FPS]\n"
+                     "                    [--speed SPEED] [--scale SCALE] [--foreground RRGGBB] [--background RRGGBB]\n"
+                     "       ascii-engine --scene-smoke-test --font PATH [--font-size PIXELS] [--fps FPS]\n"
+                     "  Space pauses/resumes the flow scene. Escape closes the preview.\n"
                      "  No options opens the plain Wayland preview.\n"
-                     "  Smoke tests present one frame and exit.\n"
-                     "  Font size defaults to 24 for the atlas and 16 for the grid.\n"
+                     "  Smoke tests exit after one frame, or three for the animated scene.\n"
+                     "  Font size defaults to 24 for the atlas and 16 for grid and scene previews.\n"
+                     "  Flow defaults: 30 FPS (1-120), speed 0.5 (0.01-8), scale 1 (0.125-8).\n"
                      "  The grid defaults to wave with foreground EBEBEB and background 141414.\n";
         return EXIT_SUCCESS;
     }
