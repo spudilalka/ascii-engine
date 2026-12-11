@@ -52,6 +52,25 @@ int main()
             << "#include \"a.glsl\"\n#include \"a.glsl\"\nfloat scene(vec2 p){return helper();}\n";
         std::ofstream(dir / "a.glsl") << "float helper(){return param_gain;}\n";
         auto pkg = readPackage(dir);
+        expect(!pkg.agents, "Stateless package allocated simulation");
+        const std::string simulation = "[simulation]\nkind='swarm-v1'\nseed=19\n"
+                                       "[simulation.parameters]\ncount='agents'\n";
+        const std::string count = "[[parameters]]\nid='agents'\nlabel='Agents'\n"
+                                  "type='int'\ndefault=8\nmin=1\nmax=24\n";
+        manifest(base + simulation + count);
+        const auto stateful = readPackage(dir);
+        expect(stateful.agents && stateful.agents->seed == 19 && stateful.agents->parameters[0] == 0 &&
+                   shaderSource(stateful).find("uniform int agentCount") != std::string::npos,
+               "Stateful package binding");
+        manifest(base + simulation + param);
+        rejects([&] { readPackage(dir); });
+        auto invalidCount = count;
+        invalidCount.replace(invalidCount.find("max=24"), 6, "max=25");
+        manifest(base + simulation + invalidCount);
+        rejects([&] { readPackage(dir); });
+        manifest(base + "[simulation]\nkind='unknown'\nseed=19\n" + count);
+        rejects([&] { readPackage(dir); });
+        manifest(base + param);
         auto source = shaderSource(pkg);
         expect(source.find("#version") == 0 && source.find("float helper") != std::string::npos &&
                    source.find("float helper") == source.rfind("float helper"),

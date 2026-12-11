@@ -393,6 +393,112 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
             "Reload lost value or failed to update pixels");
 }
 
+std::vector<GLuint> readIndices(GridTextureView view)
+{
+    GLuint fbo{};
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, view.name, 0);
+    require(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+            "Agent grid attachment");
+    std::vector<GLuint> cells(*gridByteCount(view.size) * 4);
+    glReadPixels(0, 0, view.size.columns, view.size.rows, GL_RGBA_INTEGER, GL_UNSIGNED_INT, cells.data());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    for (size_t i = 0; i < cells.size() / 4; ++i) {
+        cells[i] = cells[i * 4];
+        require(cells[i] < asciiGlyphCount, "Invalid fish glyph index");
+    }
+    cells.resize(cells.size() / 4);
+    require(glGetError() == GL_NO_ERROR, "Agent grid readback failed");
+    return cells;
+}
+
+void verifyAgents(const GlyphAtlas& atlas)
+{
+    const auto package = readPackage(defaultScenes() / "koi-pond");
+    const GridSize size{156, 100};
+    const auto view = AgentView::fit(size.columns * atlas.cellWidth, size.rows * atlas.cellHeight);
+    FlowScene scene;
+    require(scene.initialize(atlas, 1, package) && scene.agents(), "Koi package initialization");
+    auto parameter = [&](std::string_view id) {
+        const auto& params = scene.active().parameters;
+        const auto found = std::ranges::find(params, id, &Parameter::id);
+        require(found != params.end(), "Missing Koi parameter");
+        return static_cast<size_t>(found - params.begin());
+    };
+    const auto count = parameter("fish_count");
+    require(!scene.setParameter(count, 25) && !scene.setParameter(count, true) &&
+                scene.setParameter(count, 1),
+            "Agent count validation");
+    require(scene.setParameter(parameter("water_intensity"), 0.f) &&
+                scene.setParameter(parameter("wake_strength"), 0.f),
+            "Render parameter update");
+    require(scene.generate(size, 0, {}, {}, 0), "Initial koi");
+    const auto single = readIndices(scene.grid());
+    const auto pose = scene.agents()->frame().pose;
+    auto pixel = [&](float along, float side) {
+        const float x = view.origin.x + view.pixelsPerUnit * (pose[0] + along * pose[2] - side * pose[3]);
+        const float y = view.origin.y + view.pixelsPerUnit * (pose[1] + along * pose[3] + side * pose[2]);
+        const int row = std::clamp(static_cast<int>(y / atlas.cellHeight), 0, size.rows - 1);
+        const int column = std::clamp(static_cast<int>(x / atlas.cellWidth), 0, size.columns - 1);
+        return static_cast<size_t>(row) * size.columns + column;
+    };
+    require(single[pixel(.065f, 0)] != 0 && single[pixel(0, .12f)] == 0, "Fish center or orientation");
+    require(std::ranges::count_if(single, [](auto index) { return index != 0; }) > 30,
+            "Fish coverage too small");
+    require(scene.setParameter(count, 8) && scene.generate(size, 0, {}, {}, 0), "Eight koi");
+    const auto school = readIndices(scene.grid());
+    require(school != single && scene.agents()->state().size() == 8, "Multiple fish not drawn");
+
+    InteractionFrame ripple;
+    ripple.count = 1;
+    ripple.waves = {view.origin.x + view.pixelsPerUnit * .77f, view.origin.y + view.pixelsPerUnit * .62f,
+                    .25f, 2.f};
+    require(scene.generate(size, 0, ripple, {}, 0), "Koi composed with ripple");
+    require(readIndices(scene.grid()) != school, "Ripple did not change pond cells");
+    require(scene.generate(size, .07, {}, {}, .07) && readIndices(scene.grid()) != school,
+            "Fish did not animate");
+    const auto frozen = scene.agents()->frame();
+    require(scene.generate(size, .07, {}, {}, .07) && scene.agents()->frame().pose == frozen.pose,
+            "Paused koi drifted");
+
+    std::string pattern = (fs::current_path() / "koi-test-XXXXXX").string();
+    require(mkdtemp(pattern.data()), "Create test scene package");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup()
+        {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } tmp{pattern};
+    fs::copy(package.directory, tmp.path / "koi-pond", fs::copy_options::recursive);
+    const auto fixture = readPackage(tmp.path / "koi-pond");
+    const auto shader = fixture.directory / fixture.entry;
+    std::ofstream(shader) << "#include \"fish.glsl\"\nfloat scene(vec2 p){"
+                             "vec2 center=vec2(0.53,0.36)*gridSize*cellPixels;"
+                             "return koi((p-center)/100.0,vec4(t,1.0,0.3,0.1));}";
+    require(scene.activate(fixture, true) && scene.agents()->frame().pose == frozen.pose,
+            "Reload lost agent state");
+    require(scene.generate(size, 0, {}, {}, .07), "Generate tail fixture");
+    const auto tail = readIndices(scene.grid());
+    require(scene.generate(size, 1.8, {}, {}, .07) && readIndices(scene.grid()) != tail,
+            "Fixed-position fish shape did not bend");
+    const auto bent = readIndices(scene.grid());
+    std::ofstream(shader) << "float scene(vec2 p){invalid GLSL}";
+    require(!scene.activate(fixture, true) && scene.agents()->frame().pose == frozen.pose &&
+                scene.generate(size, 1.8, {}, {}, .07) && readIndices(scene.grid()) == bent,
+            "Failed reload changed displayed program or simulation");
+
+    require(scene.activate(readPackage(defaultScenes() / "water"), false) && !scene.agents() &&
+                scene.generate(size, 0),
+            "Stateless Water after koi");
+    require(scene.activate(package, false) && scene.generate(size, 0) &&
+                scene.agents()->frame().pose != frozen.pose,
+            "Selecting koi did not reinitialize");
+}
+
 void verifyRuntime(const GlyphAtlas& atlas, const char* font)
 {
     FlowScene scene;
@@ -446,6 +552,7 @@ int main(int argc, char* argv[])
         verifyGrid(atlas, target);
         verifyFlow(atlas, target);
         verifyRuntime(atlas, argv[1]);
+        verifyAgents(atlas);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

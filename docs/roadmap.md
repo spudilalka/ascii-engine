@@ -13,3 +13,5 @@
 11. **IPC and external controls — complete for preview (TASK-008).** Enable local, same-user scene and rendering controls, plus typed state snapshots for ASCII Studio.
 12. **Multi-monitor support.** Validate per-output sizing, scaling, timing, and monitor hotplug.
 13. **Optional settings application.** Evaluate a separate settings interface once configuration and external controls stabilize.
+
+- **TASK-009 — Stateful scenes and Koi Pond — complete.** The optional bounded CPU agent capability powers a procedural ASCII fish scene. Maintain the stateless GLSL path and collect simulation and rendering baselines.

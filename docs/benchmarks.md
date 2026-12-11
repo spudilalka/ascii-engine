@@ -104,3 +104,28 @@ Five samples averaged the selected submission rate. The 60 FPS repeat with IPC d
 A separate paused run recorded zero swaps in about 2.60 seconds in both configurations. Process CPU time increased by 0.442 ms with IPC disabled and 0.391 ms with IPC enabled. The pause probe delivered a synthetic click and resumed from the last phase.
 
 The integration driver measured connect, request and response time on a running preview. The final 64 sequential state queries yielded p50 0.133 ms, p95 0.333 ms and max 9.551 ms. Four simultaneous clients completed 160 state queries with p50 0.336 ms, p95 8.648 ms and max 10.253 ms. There were no rejected or lost responses in either series. Another run measured p95 0.202 ms sequentially and 0.389 ms under the same burst, illustrating scheduling variance. These latency measurements include dispatch on the SDL thread and exclude CLI process startup. A separate socket test deliberately fills the command queue and verifies the busy response.
+
+## Koi Pond stateful scene (TASK-009)
+
+Release, NVIDIA GeForce GTX 1660 SUPER, driver 615.78.08, Wayland/Hyprland, GLES 3.2 with swap interval 1. Fullscreen framebuffer 1920 × 1080, Liberation Mono Regular 16 px, 11 × 19 px cells and a 174 × 56 grid. Each stable window lasted about six seconds. The count was set through a temporary manifest for each run. Flow/navigation and IPC were outside these samples. The combined workload injected one batch of 16 alternating left/right presses every 2.4 seconds and verified the active uniform count. Other runs used a calm field and no live wave uniforms.
+
+The probe counted successful swaps and timed host elapsed duration from scene framebuffer bind to swap return. The GPU elapsed mean covers both draws via nonblocking EXT_disjoint_timer_query. A test-only linker wrapper measured render-thread CPU time in agent stepping and interpolation/packing, including clock overhead. Whole-process CPU usage is measured against one core. Two clock samples per run showed 1530 MHz (P0) and 360–480 MHz (P5/P8). The uncontrolled transition makes individual GPU means noisy.
+
+| Target | Workload | Agents | Waves | Submissions/s | CPU % | Agent CPU ms/frame | Host frame p50 / p95 / p99 (ms) | GPU mean (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| 30 | water | 0 | 0 | 29.99913 | 0.61051 | 0.0 | 0.08607 / 0.15598 / 0.41191 | 0.32126 |
+| 30 | koi-4 | 4 | 0 | 30.00014 | 0.64725 | 0.00239 | 0.08516 / 0.16606 / 0.35846 | 0.3375 |
+| 30 | koi-8 | 8 | 0 | 30.0022 | 0.60102 | 0.00339 | 0.08633 / 0.17194 / 0.42206 | 0.33615 |
+| 30 | koi-16 | 16 | 0 | 29.99659 | 0.68597 | 0.00596 | 0.1055 / 0.22046 / 0.8001 | 0.5203 |
+| 30 | koi-24 | 24 | 0 | 29.99847 | 0.64003 | 0.00867 | 0.09793 / 0.16378 / 0.40733 | 0.35363 |
+| 30 | koi-8-waves | 8 | 16 | 30.00277 | 0.6223 | 0.00384 | 0.09128 / 0.15568 / 0.42651 | 0.38904 |
+| 60 | water | 0 | 0 | 60.00498 | 1.15705 | 0.0 | 0.07995 / 0.13525 / 0.20924 | 0.32536 |
+| 60 | koi-4 | 4 | 0 | 59.99451 | 1.19135 | 0.00191 | 0.08454 / 0.1728 / 0.21235 | 0.33317 |
+| 60 | koi-8 | 8 | 0 | 59.99863 | 1.35859 | 0.00272 | 0.08781 / 0.18348 / 0.267 | 0.27748 |
+| 60 | koi-16 | 16 | 0 | 59.99852 | 1.16802 | 0.00398 | 2.42358 / 2.65806 / 2.77065 | 0.35231 |
+| 60 | koi-24 | 24 | 0 | 59.99924 | 1.23844 | 0.00553 | 0.08743 / 0.14236 / 0.20075 | 0.33296 |
+| 60 | koi-8-waves | 8 | 16 | 59.99978 | 1.28477 | 0.00267 | 2.61923 / 3.66716 / 3.88305 | 0.3536 |
+
+The test observed two draws per submitted frame and no steady-state texture allocation, texture upload or FBO creation. Up to 768 bytes of pose and style uniforms are sent per active frame. The 60 FPS cases with 16 agents or with waves had higher host frame times while GPU means remained close to the baseline. The host interval includes driver calls and swap elapsed time, so it cannot identify the cause of those spikes. The six-second samples show available headroom for this workload and GPU, with no worst-case guarantee for other shaders or drivers.
+
+On a separate Koi run the paused preview sent zero frames for 2.6003 s, used 0.439 ms of process CPU and resumed at the same recorded animation phase with four active impulses. A synthetic click during pause was discarded. GPU readback verifies frozen fish poses. The separate visual captures read only the application's framebuffer.

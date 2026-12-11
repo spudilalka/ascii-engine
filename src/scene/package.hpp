@@ -1,5 +1,5 @@
 #pragma once
-#include "scene/interaction.hpp"
+#include "scene/agent_parameters.hpp"
 #include <filesystem>
 #include <map>
 #include <variant>
@@ -8,7 +8,6 @@
 
 namespace ascii_engine {
 namespace fs = std::filesystem;
-using Value = std::variant<bool, int, float>;
 struct Parameter {
     std::string id, label, description;
     Value initial;
@@ -24,6 +23,7 @@ struct Package {
     std::vector<fs::path> assets;
     float defaultScale = 1.0f;
     std::vector<Parameter> parameters;
+    std::optional<AgentDeclaration> agents;
 };
 using Catalog = std::map<std::string, Package>;
 fs::path defaultScenes();

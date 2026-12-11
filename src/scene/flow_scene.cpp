@@ -55,6 +55,19 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
         Package candidate = readPackage(requested.directory);
         if (candidate.id != requested.id)
             throw std::runtime_error("Scene ID changed; rescan the library");
+        if (candidate.agents) {
+            GLint vectors{};
+            glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &vectors);
+            const auto required = densityLevels + maxWaves + 11 + 2 * maxAgents +
+                                  static_cast<int>(candidate.parameters.size());
+            if (vectors < required)
+                throw std::runtime_error("Insufficient fragment uniforms for agents");
+        }
+        const bool keepAgents = preserveValues && candidate.id == active_.id && agents_ &&
+                                candidate.agents && candidate.agents->seed == active_.agents->seed;
+        std::unique_ptr<Agents> replacement;
+        if (candidate.agents && !keepAgents)
+            replacement = std::make_unique<Agents>(candidate.agents->seed);
         std::vector<fs::path> files;
         auto source = shaderSource(candidate, &files);
         auto next = std::make_unique<ShaderProgram>();
@@ -92,13 +105,51 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
         impulses_ = next->uniform("impulses[0]");
         values_ = std::move(uniforms);
         active_ = std::move(candidate);
+        if (!keepAgents)
+            agents_ = std::move(replacement);
+        agentCount_ = next->uniform("agentCount");
+        agentView_ = next->uniform("agentView");
+        agentPose_ = next->uniform("agentPose[0]");
+        agentStyle_ = next->uniform("agentStyle[0]");
         program_ = std::move(next);
+        configureAgents();
         return true;
     } catch (const std::exception& e) {
         std::cerr << requested.directory << ": " << e.what() << '\n';
         return false;
     }
 }
+void FlowScene::configureAgents()
+{
+    if (!agents_)
+        return;
+    AgentSettings settings;
+    for (size_t i = 0; i < agentInputs.size(); ++i) {
+        const int param = active_.agents->parameters[i];
+        if (param >= 0)
+            std::visit(
+                [&](auto member) {
+                    using T = std::remove_reference_t<decltype(settings.*member)>;
+                    settings.*member = std::get<T>(values_[param].value);
+                },
+                agentInputs[i].member);
+    }
+    agents_->configure(settings);
+}
+void FlowScene::agentInput(AgentInput kind, Point pixel, GridSize size, double seconds)
+{
+    if (!agents_)
+        return;
+    const auto view = AgentView::fit(size.columns * cellWidth_, size.rows * cellHeight_);
+    if (auto position = view.map(pixel))
+        agents_->enqueue(kind, *position, seconds);
+}
+void FlowScene::discardAgentInput()
+{
+    if (agents_)
+        agents_->discardPending();
+}
+
 bool FlowScene::setParameter(size_t i, Value v)
 {
     if (i >= values_.size() || !active_.parameters[i].accepts(v))
@@ -106,6 +157,7 @@ bool FlowScene::setParameter(size_t i, Value v)
     program_->bind();
     upload(values_[i].location, v);
     values_[i].value = v;
+    configureAgents();
     return true;
 }
 void FlowScene::adjustParameter(size_t i, int direction)
@@ -128,7 +180,7 @@ bool FlowScene::generate(GridSize size, double sceneSeconds, const InteractionFr
                          const InteractionConfig& config, double activeSeconds)
 {
     if (!gridByteCount(size) || size.columns > maxSize_ || size.rows > maxSize_ || input.count < 0 ||
-        input.count > maxWaves || !std::isfinite(sceneSeconds)) {
+        input.count > maxWaves || !std::isfinite(sceneSeconds) || !std::isfinite(activeSeconds)) {
         std::cerr << "Invalid procedural grid size or time.\n";
         return false;
     }
@@ -179,6 +231,15 @@ bool FlowScene::generate(GridSize size, double sceneSeconds, const InteractionFr
                                  remaining * (3 - 2 * remaining);
         }
         glUniform4fv(impulses_, input.count, packed.data());
+    }
+    if (agents_) {
+        agents_->advance(activeSeconds);
+        const auto sample = agents_->frame();
+        const auto view = AgentView::fit(size.columns * cellWidth_, size.rows * cellHeight_);
+        glUniform3f(agentView_, view.origin.x, view.origin.y, view.pixelsPerUnit);
+        glUniform1i(agentCount_, sample.count);
+        glUniform4fv(agentPose_, sample.count, sample.pose.data());
+        glUniform4fv(agentStyle_, sample.count, sample.style.data());
     }
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);

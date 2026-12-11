@@ -79,16 +79,19 @@ void Interaction::pointer(std::optional<Point> position, double now, bool motion
         lastEmit_ = now;
     }
 }
-void Interaction::button(Button button, bool down, double now)
+bool Interaction::button(Button button, bool down, double now)
 {
     const int i = static_cast<int>(button);
     if (!target_ || held_[i] == down)
-        return;
+        return false;
     held_[i] = down;
     if (down)
         nextHold_[i] = now + config.holdInterval;
-    if (config.enabled[down ? Press : Release])
-        emit(down ? config.press[i] : config.release[i], down ? 1.25f : .8f, now);
+    const auto wave = down ? config.press[i] : config.release[i];
+    if (!config.enabled[down ? Press : Release] || wave == Wave::Disabled || config.preset == Preset::None)
+        return false;
+    emit(wave, down ? 1.25f : .8f, now);
+    return true;
 }
 InteractionFrame Interaction::frame(double now)
 {

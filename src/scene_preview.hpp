@@ -1,12 +1,11 @@
 #pragma once
 
-#include "scene/animation.hpp"
+#include "preview.hpp"
 
 struct SDL_Window;
 
 namespace ascii_engine {
 
-int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const AnimationSettings& settings,
-                    GridColors colors, bool smokeTest);
+int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions& options, bool smokeTest);
 
 } // namespace ascii_engine

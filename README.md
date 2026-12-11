@@ -16,7 +16,18 @@ List packages without a graphics session or launch a package in the Wayland prev
 ./build/release/ascii-engine --list-scenes --scene-dir /path/to/my/scenes
 ```
 
-Page Up/Down switches scenes, F5 reloads the active package, and F6 discovers newly added directories. Tab selects a parameter, minus/equal decreases/increases it, and Home restores parameter defaults. These controls work while paused. The library ships Flow, Water and Orbit. To create another wallpaper, follow the [scene authoring guide](docs/scene-authoring.md).
+Page Up/Down switches scenes, F5 reloads the active package, and F6 discovers newly added directories. Tab selects a parameter, minus/equal decreases/increases it, and Home restores parameter defaults. These controls work while paused. The library ships Flow, Water, Orbit and Koi Pond. To create another wallpaper, follow the [scene authoring guide](docs/scene-authoring.md).
+
+## Koi Pond
+
+```sh
+./build/release/ascii-engine --scene-preview --scene koi-pond \
+  --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
+./build/release/ascii-engine --ctl set-parameter fish_count 16
+./build/release/ascii-engine --ctl set-parameter shoal true
+```
+
+Move the cursor to leave ripples and steer nearby fish away. Left-click to feed a few nearby fish, or right-click to scatter them. Space pauses both the fish and the water. Tab and minus/equal adjust typed parameters. Use `--ctl get-parameters` for live values and limits.
 
 ## Local runtime control
 

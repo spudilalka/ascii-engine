@@ -23,6 +23,9 @@ public:
     void resetParameters();
     bool generate(GridSize size, double sceneSeconds, const InteractionFrame& input = {},
                   const InteractionConfig& config = {}, double activeSeconds = 0);
+    void agentInput(AgentInput kind, Point pixel, GridSize size, double seconds);
+    void discardAgentInput();
+    const Agents* agents() const { return agents_.get(); }
     GridTextureView grid() const { return {texture_, size_}; }
 
 private:
@@ -33,6 +36,9 @@ private:
         Value value;
     };
     std::vector<Uniform> values_;
+    std::unique_ptr<Agents> agents_;
+    GLint agentCount_{}, agentView_{}, agentPose_{}, agentStyle_{};
+    void configureAgents();
     DensityLookup lookup_{};
     int cellWidth_{}, cellHeight_{};
     float scale_{};

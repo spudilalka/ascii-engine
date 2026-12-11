@@ -61,7 +61,8 @@ Json::Value metadata(const Package& scene)
     return object({{"id", scene.id},
                    {"name", scene.name},
                    {"description", scene.description},
-                   {"interaction", profileName(scene.interaction)}});
+                   {"interaction", profileName(scene.interaction)},
+                   {"simulation", scene.agents ? Json::Value("swarm-v1") : Json::Value{}}});
 }
 Json::Value jsonValue(Value value)
 {

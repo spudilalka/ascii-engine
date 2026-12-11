@@ -38,7 +38,7 @@ std::optional<Button> mouseButton(Uint8 value)
     }
 }
 bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& interaction, double seconds,
-                 bool paused)
+                 bool paused, FlowScene& scene)
 {
     const bool accepting = state.drawable && !paused && !state.suspended && state.size != GridSize{};
     switch (event.type) {
@@ -52,6 +52,7 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         state.refreshPointer = false;
         interaction.cancelInput();
+        scene.discardAgentInput();
         break;
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -61,10 +62,19 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
         const bool moving = event.type == SDL_EVENT_MOUSE_MOTION;
         const Point logical =
             moving ? Point{event.motion.x, event.motion.y} : Point{event.button.x, event.button.y};
-        interaction.pointer(state.geometry.map(logical), seconds, moving);
+        const auto pixel = state.geometry.map(logical);
+        interaction.pointer(pixel, seconds, moving);
+        if (moving && pixel && interaction.config.preset != Preset::None &&
+            interaction.config.enabled[Movement])
+            scene.agentInput(AgentInput::Motion, *pixel, state.size, seconds);
         if (!moving) {
-            if (auto button = mouseButton(event.button.button))
-                interaction.button(*button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN, seconds);
+            const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            if (auto button = mouseButton(event.button.button)) {
+                const bool triggered = interaction.button(*button, down, seconds);
+                if (triggered && down && pixel && *button != Button::Middle)
+                    scene.agentInput(*button == Button::Left ? AgentInput::Feed : AgentInput::Panic, *pixel,
+                                     state.size, seconds);
+            }
         }
         break;
     }
@@ -196,7 +206,10 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
             }
             state.drawable = !(SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
                              state.width > 0 && state.height > 0;
-            state.size = completeCells(state.width, state.height, cellWidth, cellHeight);
+            const auto newSize = completeCells(state.width, state.height, cellWidth, cellHeight);
+            if (newSize != state.size)
+                scene.discardAgentInput();
+            state.size = newSize;
             int lw{}, lh{};
             if (!SDL_GetWindowSize(window, &lw, &lh))
                 return EXIT_FAILURE;
@@ -213,6 +226,7 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                 interaction = lastPresented;
                 interaction.config = config;
                 interaction.cancelInput();
+                scene.discardAgentInput();
             }
             runtime.width = state.width;
             runtime.height = state.height;
@@ -303,8 +317,8 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                     handled = true;
                 }
             }
-            if (!handled &&
-                !handleEvent(event, state, interaction, schedule.seconds(Clock::now()), runtime.paused))
+            if (!handled && !handleEvent(event, state, interaction, schedule.seconds(Clock::now()),
+                                         runtime.paused, scene))
                 return smokeTest ? EXIT_FAILURE : EXIT_SUCCESS;
             if (runtime.resetInput) {
                 visible = interaction.frame(runtime.sampleSeconds);
@@ -322,6 +336,7 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                 interaction = lastPresented;
                 interaction.config = config;
                 interaction.cancelInput();
+                scene.discardAgentInput();
             }
             if (wasPaused != runtime.paused)
                 state.refreshPointer = true;

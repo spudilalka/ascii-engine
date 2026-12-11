@@ -374,7 +374,7 @@ int runPreview(bool smokeTest, const PreviewOptions* options)
 
     configureSwapInterval();
     if (options && options->scene) {
-        return runScenePreview(window.get(), *cpuAtlas, *options->scene, options->sceneColors, smokeTest);
+        return runScenePreview(window.get(), *cpuAtlas, *options, smokeTest);
     }
     std::optional<AtlasPreview> atlas;
     std::optional<GridPreview> grid;

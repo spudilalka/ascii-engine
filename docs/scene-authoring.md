@@ -35,11 +35,11 @@ Start with `ascii-engine --scene-preview --scene breath --font PATH`. In an exis
 
 ## Manifest
 
-The required top-level fields are schema (integer 1), id, name, description, shader, interaction and parameters. For a scene without controls use `parameters = []` at the top level. Scene and parameter IDs match `[a-z][a-z0-9_]{0,47}` and exclude consecutive underscores. Interaction selects an engine trigger profile: `none`, `flow` (vortex), or `water` (radial repulsion). Flow and Water enable the existing motion/press/hold/release bindings. When launching by ID, an explicit --interaction profile overrides the manifest profile. Without --scene, legacy --interaction selects Water or Flow. The fragment function decides how to apply the uniforms. Arbitrary bindings and simulations remain future extensions.
+The required top-level fields are schema (integer 1), id, name, description, shader, interaction and parameters. For a scene without controls use `parameters = []` at the top level. Scene IDs also accept hyphens in addition to the parameter ID alphabet `[a-z][a-z0-9_]{0,47}`. Adjacent separators are excluded. Interaction selects an engine trigger profile: `none`, `flow` (vortex), or `water` (radial repulsion). Flow and Water enable the existing motion/press/hold/release bindings. When launching by ID, an explicit --interaction profile overrides the manifest profile. Without --scene, legacy --interaction selects Water or Flow. The fragment function decides how to apply the uniforms. Arbitrary bindings and simulations remain future extensions.
 
 Optional `scale` (0.125–8, default 1) is multiplied by the CLI spatial scale. Optional `preview = "cover.png"` and `assets = ["asset.dat"]` are checked local file references for library metadata. The current renderer does not decode these assets.
 
-Up to 32 parameters can appear in manifest order. Each requires id, label, type and default. An optional description supplies help text. A bool uses TOML true/false and has no numeric fields. An int uses signed 32-bit integers. A float accepts finite TOML floats or integers representable in GLES float range. Numeric min, max and positive step are optional. Bounds default to the type range, and step defaults to 1 for int and 0.1 for float. The default must lie within bounds. Each current value has the declared type; edits are clamped at bounds. Tab selects the next control (the first starts selected), minus/equal steps or toggles it, and Home restores all defaults. Updates touch uniforms only, including an on-demand redraw when paused.
+Up to 32 parameters can appear in manifest order. Each requires id, label, type and default. An optional description supplies help text. A bool uses TOML true/false and has no numeric fields. An int uses signed 32-bit integers. A float accepts finite TOML floats or integers representable in GLES float range. Numeric min, max and positive step are optional. Bounds default to the type range, and step defaults to 1 for int and 0.1 for float. The default must lie within bounds. Each current value has the declared type; edits are clamped at bounds. Tab selects the next control (the first starts selected), minus/equal steps or toggles it, and Home restores all defaults. Updates affect uniforms and any declared simulation bindings. A change triggers an on-demand redraw when paused.
 
 ## GLSL ES 3.00 interface
 
@@ -59,6 +59,46 @@ Define `float scene(vec2 pixel)`. This is the sole required entry point. The eng
 
 Use any subset of the inputs. Unused uniforms may be optimized out. The wrapper owns glyph selection. The vertex and final atlas shaders are supplied by the engine.
 
+## Optional stateful capability
+
+A package can supply an agent shader without modifying C++. Declare the capability and seed before the parameter array. For example, the shipped Koi Pond package maps its visible `fish_count` control to the engine's count input.
+
+```toml
+[simulation]
+kind = "swarm-v1"
+seed = 237019
+
+[simulation.parameters]
+count = "fish_count"
+
+[[parameters]]
+id = "fish_count"
+label = "Fish count"
+type = "int"
+default = 8
+min = 1
+max = 24
+step = 1
+```
+
+Unbound inputs use the fixed engine defaults. A bound parameter must match the type and fit within the capability range.
+
+| Input | Type | Accepted range | Engine default |
+| --- | --- | --- | ---: |
+| count | int | 1–24 | 8 |
+| speed | float | 0.02–0.28 world units/s | 0.105 |
+| turning | float | 0.3–5 radians/s | 2.3 |
+| avoid_radius | float | 0.04–0.6 world units | 0.24 |
+| avoid_strength | float | 0–4 | 1.2 |
+| feed_radius | float | 0.05–1.5 world units | 0.55 |
+| feed_duration | float | 0.5–20 simulation seconds | 5 |
+| feed_count | int | 1–24 agents per press | 3 |
+| shoal | bool | true/false | false |
+
+Stateful entry points have four additional uniforms. `agentCount` is the active count. `agentView.xy` is the pixel-space origin and `agentView.z` is pixels per world unit. Convert a physical cell center using `(pixel - agentView.xy) / agentView.z`. Each `agentPose[i]` contains world position `xy` and forward vector `zw`. Each `agentStyle[i]` contains swim phase in radians, a size factor, a stable variation in [0, 1), and speed in world units/s. Index only the active range.
+
+The Koi Pond package places material, water, silhouettes and wake formulas in its GLSL. The public parameters `fish_size`, `ripple_strength`, `wake_strength` and `water_intensity` affect that shader. The bound parameters affect the CPU model. A Fireflies package could render each pose as a pulsing light and use its phase and variation to modulate brightness. Other steering laws, persistent state fields or simulation dimensions require engine changes.
+
 ## Shared effects and file references
 
 Use `#include "shared/effects/pointer.glsl"` for `displace(pixel, hover)`, `"shared/effects/waves.glsl"` for `waveSum(pixel)` (ripple and shockwave), and `"shared/effects/flow.glsl"` for `flowField(pixel)`. See the shipped Water entry for composition. Local quoted includes resolve relative to their containing file; the reserved shared/ prefix selects the engine shader directory. Each include directive occupies its own line. Other preprocessor directives, including version directives, are rejected. Files expand once, cycles are rejected, nesting is limited to 12, and expanded source is limited to 1 MiB. Each input text file is limited to 256 KiB. Absolute references, parent traversal and symbolic-link references inside these roots are rejected.
@@ -69,4 +109,4 @@ The development build records source-tree scene and shared shader roots at CMake
 
 Switching starts with the new defaults, clears impulses and holds, and keeps the clock and compatible GPU resources. F5 rereads the manifest, entry and transitive includes. It stages and links a candidate before replacing the active program. Values survive by ID when their types and bounds remain compatible. Reload retains pointer state for the same effective profile. F6 updates discovery, leaving the displayed scene running. A changed ID needs F6 and a new selection. The legacy number keys still select original Flow (0), Water (1), or interactive Flow (2).
 
-Use trusted local shaders. Directory checks constrain file references, but do not bound shader execution time, driver compilation cost, or numerical behavior. The ABI supplies a stateless intensity field with bounded engine-provided pointer history. It has no persistent simulation storage, asset samplers, custom passes or native extension API.
+Use trusted local shaders. Directory checks constrain file references, but do not bound shader execution time, driver compilation cost, or numerical behavior. The shader interface supplies an intensity field with bounded pointer history and optional agent samples. The built-in CPU capability owns persistent simulation state. Asset samplers, custom passes and native extensions remain future work.

@@ -169,7 +169,9 @@ Package readPackage(const fs::path& directory)
     auto t = toml::parse(contents(path), path.string());
     check(t["schema"].value_exact<int64_t>() == 1, "Unsupported schema");
     p.id = field(t, "id");
-    check(identifier(p.id), "Invalid scene ID");
+    auto sceneId = p.id;
+    std::ranges::replace(sceneId, '-', '_');
+    check(identifier(sceneId), "Invalid scene ID");
     p.name = field(t, "name");
     p.description = field(t, "description");
     p.entry = field(t, "shader");
@@ -208,6 +210,38 @@ Package readPackage(const fs::path& directory)
         check(ids.insert(def.id).second, "Duplicate parameter " + def.id);
         p.parameters.push_back(std::move(def));
     }
+    if (const auto* node = t.get("simulation")) {
+        const auto* sim = node->as_table();
+        check(sim && field(*sim, "kind") == "swarm-v1", "Unknown simulation capability");
+        const auto seed = (*sim)["seed"].value_exact<int64_t>();
+        check(seed && *seed >= 0 && *seed <= UINT32_MAX, "Expected a 32-bit unsigned simulation seed");
+        AgentDeclaration declaration{static_cast<uint32_t>(*seed), {}};
+        declaration.parameters.fill(-1);
+        if (const auto* bindings = sim->get("parameters")) {
+            check(bindings->is_table(), "Expected simulation parameter bindings");
+            for (const auto& [key, value] : *bindings->as_table()) {
+                const auto input = std::ranges::find(agentInputs, key.str(), &AgentInputDefinition::id);
+                check(input != agentInputs.end(), "Unknown simulation input: " + std::string(key.str()));
+                const auto id = value.value_exact<std::string>();
+                check(id.has_value(), "Expected a parameter ID for simulation binding");
+                const auto param = std::ranges::find(p.parameters, *id, &Parameter::id);
+                check(param != p.parameters.end(), "Missing bound parameter: " + *id);
+                std::visit(
+                    [&](auto member) {
+                        using T = std::remove_reference_t<decltype(std::declval<AgentSettings>().*member)>;
+                        check(std::holds_alternative<T>(param->initial), "Type mismatch for " + *id);
+                        if constexpr (!std::is_same_v<T, bool>)
+                            check(param->low >= static_cast<T>(input->min) &&
+                                      param->high <= static_cast<T>(input->max),
+                                  "Simulation parameter range exceeds capability limits: " + *id);
+                    },
+                    input->member);
+                declaration.parameters[input - agentInputs.begin()] =
+                    static_cast<int>(param - p.parameters.begin());
+            }
+        }
+        p.agents = declaration;
+    }
     return p;
 }
 Catalog discover(const fs::path& root)
@@ -239,6 +273,9 @@ std::string shaderSource(const Package& p, std::vector<fs::path>* sourceFiles)
         constexpr const char* types[] = {"bool", "int", "float"};
         e.out << "uniform " << types[def.initial.index()] << " param_" << def.id << ";\n";
     }
+    if (p.agents)
+        e.out << "uniform int agentCount; uniform vec3 agentView; uniform vec4 agentPose[" << maxAgents
+              << "], agentStyle[" << maxAgents << "];\n";
     e.append(p.directory, p.entry);
     e.out << "\nvoid main(){float v=clamp(scene(gl_FragCoord.xy*cellPixels),0.0,1.0);"
              "glyph=lookup[int(floor(63.0*v+0.5))];}\n";

@@ -45,7 +45,7 @@ struct Interaction {
     InteractionConfig config;
     explicit Interaction(InteractionConfig settings = {}) : config(settings) {}
     void pointer(std::optional<Point> position, double now, bool motion);
-    void button(Button button, bool down, double now);
+    bool button(Button button, bool down, double now);
     void cancelInput();
     void switchPreset(Preset preset);
     InteractionFrame frame(double now);
