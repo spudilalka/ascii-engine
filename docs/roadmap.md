@@ -5,9 +5,9 @@
 3. **Glyph atlas generation — complete.** Rasterized all 95 printable ASCII glyphs and verified cell placement, grayscale coverage, GPU upload, and static atlas presentation.
 4. **ASCII grid rendering — complete.** Rendered static mapping and wave grids with one GLES draw call. Verified pixel placement, colors, resizing, CPU texture updates, and borrowed GPU textures.
 5. **Procedural scene rendering — complete.** The animated preview generates a density-mapped flow on the GPU, supports capped frame rates and pause/resume, and has integer readback and pacing checks.
-6. **Mouse interaction.** Add pointer input to the preview and determine what input can reach wallpaper surfaces.
-7. **Performance benchmarking.** Establish reproducible CPU, GPU, memory, and frame pacing baselines.
-8. **Scene configuration and hot reload.** Define scene settings and preserve the last working scene when a reload fails.
+6. **Mouse interaction — complete for preview.** Water and Flow combine window-local pointer bindings and analytical impulses. Wallpaper input capabilities and compositor-specific constraints are documented in the architecture.
+7. **External scene packages — complete.** Discover TOML packages, switch or reload GLSL transactionally, and update typed parameters live.
+8. **Comprehensive performance and power benchmarking — deferred.** Establish reproducible GPU, CPU, power, memory and frame pacing baselines. Continue regression measurements at each milestone.
 9. **Native Wayland wallpaper integration.** Validate background-layer surfaces and compositor pacing where the protocol is available.
 10. **Audio input and FFT.** Capture audio and expose spectrum data to scenes while measuring latency and CPU use.
 11. **IPC and external controls.** Add machine-local scene and runtime controls.

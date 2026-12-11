@@ -44,6 +44,59 @@ void testSchedule()
     require(std::abs(schedule.seconds(start + 20100ms) - 0.735) < 1e-10, "Resume time jumped");
 }
 
+void testInteraction()
+{
+    Geometry geometry{100, 60, 201, 121, 196, 116};
+    const auto mapped = geometry.map({50, 30});
+    require(mapped && mapped->x == 98.5f && mapped->y == 58.5f && !geometry.map({0, 0}) &&
+                !Geometry{}.map({1, 1}),
+            "Logical scaling and margins");
+    Interaction state;
+    require(!setInteractionOption(state.config, "--interaction", "other") &&
+                setInteractionOption(state.config, "--interaction", "water") &&
+                !setInteractionOption(state.config, "--motion-interval", "nan") &&
+                !setInteractionOption(state.config, "--hover", "yes"),
+            "Interaction validation");
+    state.config.enabled[Release] = true;
+    state.config.release[2] = Wave::Ripple;
+    state.pointer(Point{0, 0}, 19.9, true);
+    state.pointer(Point{40, 0}, 19.92, true);
+    require(state.frame(19.93).count == 0, "Motion interval");
+    state.pointer(Point{4, 0}, 20.0, true);
+    require(state.frame(20.0).count == 0, "Motion distance");
+    state.pointer(Point{40, 0}, 20.01, true);
+    state.button(Button::Left, true, 20.01);
+    state.button(Button::Left, true, 20.01);
+    state.button(Button::Right, true, 20.01);
+    state.button(Button::Middle, true, 20.01);
+    state.button(Button::Middle, false, 20.01);
+    auto f = state.frame(20.02);
+    require(f.count == 4 && f.waves[11] < 0 && f.waves[2] > 0, "Mixed buttons across base phase wrap");
+    require(state.frame(20.34).count == 5 && state.frame(20.34).count == 5,
+            "Hold interval and frozen clock");
+    state.cancelInput();
+    require(state.frame(21).count == 5 && state.frame(24).count == 0, "Focus loss and expiration");
+    for (int i = 0; i < 20; ++i) {
+        state.pointer(Point{float(i), 10}, 25, false);
+        state.button(Button::Left, true, 25);
+        state.button(Button::Left, false, 25);
+    }
+    f = state.frame(25);
+    require(f.count == 16 && f.waves[0] == 12 && f.waves[60] == 19, "Oldest impulse eviction");
+    auto smoothAt = [](int fps) {
+        Interaction s;
+        s.switchPreset(Preset::Flow);
+        s.pointer(Point{0, 0}, 0, false);
+        s.pointer(Point{100, 50}, 0, false);
+        for (int i = 1; i <= fps; ++i)
+            s.frame(double(i) / fps);
+        return s.frame(1);
+    };
+    const auto a = smoothAt(15), b = smoothAt(60);
+    require(std::abs(a.cursor.x - b.cursor.x) < .001 && std::abs(a.influence - b.influence) < .0001,
+            "Frame-rate independent smoothing");
+}
+
 void testLookup()
 {
     GlyphAtlas atlas;
@@ -68,6 +121,7 @@ int main()
         testParameters();
         testSchedule();
         testLookup();
+        testInteraction();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

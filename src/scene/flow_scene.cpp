@@ -2,46 +2,23 @@
 #include "render/gl_error.hpp"
 
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 
 namespace ascii_engine {
-namespace {
-
-// Attachment row zero becomes logical grid row zero in the borrowed texture.
-constexpr char fragment[] = R"glsl(#version 300 es
-precision highp float;
-precision highp int;
-uniform vec2 cellPixels;
-uniform vec2 gridSize;
-uniform float scale;
-uniform float t;
-uniform uint lookup[64];
-layout(location = 0) out highp uint glyph;
-
-void main()
-{
-    const float tau = 6.28318530718;
-    vec2 extent = gridSize * cellPixels;
-    vec2 p = (gl_FragCoord.xy * cellPixels - 0.5 * extent) * scale / min(extent.x, extent.y);
-    float phase = 2.0 * p.y + 0.45 * sin(tau * (1.2 * p.x + 0.10 * t))
-                + 0.30 * cos(tau * (p.x - p.y - 0.15 * t)) + 0.20 * t;
-    float level = 0.5 + 0.5 * sin(tau * phase);
-    glyph = lookup[clamp(int(floor(level * 63.0 + 0.5)), 0, 63)];
-}
-)glsl";
-static_assert(densityLevels == 64);
-
-} // namespace
-
 FlowScene::~FlowScene()
 {
     glDeleteFramebuffers(1, &framebuffer_);
     glDeleteTextures(1, &texture_);
 }
 
-bool FlowScene::initialize(const GlyphAtlas& atlas, float scale)
+bool FlowScene::initialize(const GlyphAtlas& atlas, float scale, const Package& package)
 {
-    if (!program_.link(fullscreenTriangle, fragment, "Flow scene")) {
+    // Conservative accounting: charge a full vector for each lookup entry and scalar uniform.
+    GLint vectors{};
+    glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &vectors);
+    if (vectors < densityLevels + maxWaves + 9) {
+        std::cerr << "Insufficient fragment uniform capacity: " << vectors << '\n';
         return false;
     }
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize_);
@@ -54,20 +31,104 @@ bool FlowScene::initialize(const GlyphAtlas& atlas, float scale)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-    program_.bind();
-    const auto lookup = makeDensityLookup(atlas);
-    glUniform1uiv(program_.uniform("lookup[0]"), densityLevels, lookup.data());
-    glUniform2f(program_.uniform("cellPixels"), atlas.cellWidth, atlas.cellHeight);
-    glUniform1f(program_.uniform("scale"), scale);
-    phase_ = program_.uniform("t");
-    dimensions_ = program_.uniform("gridSize");
-    return checkGlError("Initializing flow scene") && framebuffer_ && texture_;
+    lookup_ = makeDensityLookup(atlas);
+    cellWidth_ = atlas.cellWidth;
+    cellHeight_ = atlas.cellHeight;
+    scale_ = scale;
+    return checkGlError("Initializing scene resources") && framebuffer_ && texture_ &&
+           activate(package, false);
 }
 
-bool FlowScene::generate(GridSize size, double sceneSeconds)
+namespace {
+void upload(GLint location, Value value)
 {
-    if (!gridByteCount(size) || size.columns > maxSize_ || size.rows > maxSize_ ||
-        !std::isfinite(sceneSeconds)) {
+    if (auto f = std::get_if<float>(&value))
+        glUniform1f(location, *f);
+    else
+        glUniform1i(location, std::holds_alternative<bool>(value) ? int(std::get<bool>(value))
+                                                                  : std::get<int>(value));
+}
+} // namespace
+bool FlowScene::activate(const Package& requested, bool preserveValues)
+{
+    try {
+        Package candidate = readPackage(requested.directory);
+        if (candidate.id != requested.id)
+            throw std::runtime_error("Scene ID changed; rescan the library");
+        std::vector<fs::path> files;
+        auto source = shaderSource(candidate, &files);
+        auto next = std::make_unique<ShaderProgram>();
+        if (!next->link(fullscreenTriangle, source.c_str(), candidate.directory.string())) {
+            for (size_t i = 0; i < files.size(); ++i)
+                std::cerr << "  source " << i + 1 << ": " << files[i] << '\n';
+            return false;
+        }
+        next->bind();
+        glUniform1uiv(next->uniform("lookup[0]"), densityLevels, lookup_.data());
+        glUniform2f(next->uniform("cellPixels"), cellWidth_, cellHeight_);
+        glUniform1f(next->uniform("scale"), scale_ * candidate.defaultScale);
+        const auto dimensions = next->uniform("gridSize");
+        glUniform2f(dimensions, allocated_.columns, allocated_.rows);
+        std::vector<Uniform> uniforms;
+        for (const auto& def : candidate.parameters) {
+            Value v = def.initial;
+            if (preserveValues && candidate.id == active_.id) {
+                for (size_t i = 0; i < values_.size(); ++i)
+                    if (active_.parameters[i].id == def.id && def.accepts(values_[i].value))
+                        v = values_[i].value;
+            }
+            const auto location = next->uniform(("param_" + def.id).c_str());
+            upload(location, v);
+            uniforms.push_back({location, v});
+        }
+        if (!checkGlError("Validating candidate uniforms") || !next->validate(candidate.id))
+            return false;
+        phase_ = next->uniform("t");
+        activeTime_ = next->uniform("activeTime");
+        dimensions_ = dimensions;
+        cursor_ = next->uniform("cursor");
+        waveParams_ = next->uniform("waveParams");
+        count_ = next->uniform("count");
+        impulses_ = next->uniform("impulses[0]");
+        values_ = std::move(uniforms);
+        active_ = std::move(candidate);
+        program_ = std::move(next);
+        return true;
+    } catch (const std::exception& e) {
+        std::cerr << requested.directory << ": " << e.what() << '\n';
+        return false;
+    }
+}
+bool FlowScene::setParameter(size_t i, Value v)
+{
+    if (i >= values_.size() || !active_.parameters[i].accepts(v))
+        return false;
+    program_->bind();
+    upload(values_[i].location, v);
+    values_[i].value = v;
+    return true;
+}
+void FlowScene::adjustParameter(size_t i, int direction)
+{
+    if (i >= values_.size())
+        return;
+    const auto& def = active_.parameters[i];
+    auto v = def.adjust(values_[i].value, direction);
+    setParameter(i, v);
+    std::cout << def.label << " = ";
+    std::visit([](auto n) { std::cout << n << '\n'; }, v);
+}
+void FlowScene::resetParameters()
+{
+    for (size_t i = 0; i < values_.size(); ++i)
+        setParameter(i, active_.parameters[i].initial);
+}
+
+bool FlowScene::generate(GridSize size, double sceneSeconds, const InteractionFrame& input,
+                         const InteractionConfig& config, double activeSeconds)
+{
+    if (!gridByteCount(size) || size.columns > maxSize_ || size.rows > maxSize_ || input.count < 0 ||
+        input.count > maxWaves || !std::isfinite(sceneSeconds)) {
         std::cerr << "Invalid procedural grid size or time.\n";
         return false;
     }
@@ -76,7 +137,7 @@ bool FlowScene::generate(GridSize size, double sceneSeconds)
         return true;
     }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_);
-    program_.bind();
+    program_->bind();
     if (size != allocated_) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, texture_);
@@ -102,6 +163,23 @@ bool FlowScene::generate(GridSize size, double sceneSeconds)
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     // All three temporal frequencies repeat after 20 scene seconds.
     glUniform1f(phase_, static_cast<float>(std::fmod(sceneSeconds, 20.0)));
+    glUniform1f(activeTime_, static_cast<float>(activeSeconds));
+    const auto hover = input.preset == Preset::Water ? config.waterHover : config.flowHover;
+    const float strength = input.influence * config.strength * (hover == Hover::Vortex ? -1.f : 1.f);
+    glUniform4f(cursor_, input.cursor.x, input.cursor.y, config.radius, strength);
+    glUniform1i(count_, input.count);
+    if (input.count) {
+        glUniform3f(waveParams_, config.speed, config.wavelength, config.width);
+        auto packed = input.waves;
+        // Temporal attenuation is shared by all cells. Calculate it once per impulse.
+        for (int i = 0; i < input.count; ++i) {
+            const float age = packed[4 * i + 2];
+            const float remaining = std::clamp((waveLifetime - age) / 0.65f, 0.f, 1.f);
+            packed[4 * i + 3] *= config.amplitude * std::exp(-config.damping * age) * remaining *
+                                 remaining * (3 - 2 * remaining);
+        }
+        glUniform4fv(impulses_, input.count, packed.data());
+    }
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     if (!checkGlError("Generating procedural grid")) {

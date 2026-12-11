@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "preview.hpp"
+#include "scene/package.hpp"
 #include "project_info.hpp"
 
 namespace {
@@ -25,6 +26,9 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     std::optional<int> fps;
     std::optional<float> speed;
     std::optional<float> scale;
+    InteractionConfig interaction;
+    std::string sceneId, sceneDir;
+    bool explicitInteraction = false;
     bool sizeSeen = false;
     std::optional<GridPattern> pattern;
     std::optional<RgbColor> foreground;
@@ -36,7 +40,10 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         const bool gridOption = key == "--pattern" || key == "--foreground" || key == "--background";
         const bool sceneOption = key == "--fps" || (!smokeTest && (key == "--speed" || key == "--scale" ||
                                 key == "--foreground" || key == "--background"));
-        if (!shared && !(gridMode && gridOption) && !(sceneMode && sceneOption)) {
+        const bool interactionOption = sceneMode && !smokeTest && isInteractionOption(key);
+        bool packageOption = sceneMode && (key == "--scene" || key == "--scene-dir");
+        if (!packageOption && !interactionOption && !shared && !(gridMode && gridOption) &&
+            !(sceneMode && sceneOption)) {
             return optionError("Unknown or conflicting preview option", key);
         }
         if (i + 1 == argc || std::string_view{argv[i + 1]}.starts_with("--") || argv[i + 1][0] == '\0') {
@@ -44,7 +51,19 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         }
         const std::string_view value{argv[i + 1]};
 
-        if (key == "--font") {
+        if (packageOption) {
+            auto& dest = key == "--scene" ? sceneId : sceneDir;
+            if(!dest.empty())return optionError("Repeated option",key);
+            dest=value;
+        } else if (interactionOption) {
+            if (key == "--interaction")
+                explicitInteraction = true;
+            for (int previous = 2; previous < i; previous += 2)
+                if (argv[previous] == key)
+                    return optionError("Repeated option", key);
+            if (!setInteractionOption(interaction, key, value))
+                return optionError("Invalid interaction option value", value);
+        } else if (key == "--font") {
             if (!options.fontPath.empty()) {
                 return optionError("Repeated option", key);
             }
@@ -107,6 +126,10 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     }
     if (sceneMode) {
         auto& settings = options.scene.emplace();
+        settings.sceneId = sceneId;
+        settings.sceneDirectory = sceneDir;
+        settings.explicitInteraction = explicitInteraction;
+        settings.interaction = interaction;
         settings.fps = fps.value_or(settings.fps);
         settings.speed = speed.value_or(settings.speed);
         settings.scale = scale.value_or(settings.scale);
@@ -147,6 +170,19 @@ int main(int argc, char* argv[])
     if (option == "--grid-preview" || option == "--grid-smoke-test") {
         return runFontPreview(argc, argv, option == "--grid-smoke-test", true);
     }
+    if (option == "--list-scenes") {
+        if(argc!=2 && !(argc==4 && std::string_view(argv[2])=="--scene-dir"))
+            return optionError("Expected --list-scenes [--scene-dir PATH]", option);
+        try{
+            const auto scenes = discover(argc == 4 ? fs::path(argv[3]) : defaultScenes());
+            for (const auto& [id, p] : scenes)
+                std::cout << id << "  " << p.name << "  " << p.description << '\n';
+            return scenes.empty() ? EXIT_FAILURE : EXIT_SUCCESS;
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << '\n';
+            return EXIT_FAILURE;
+        }
+    }
     if (argc != 2) {
         return optionError("Unexpected extra argument", argv[2]);
     }
@@ -155,19 +191,31 @@ int main(int argc, char* argv[])
         return EXIT_SUCCESS;
     }
     if (option == "--help") {
-        std::cout << "Usage: ascii-engine [--help | --version | --smoke-test]\n"
-                     "       ascii-engine --atlas-preview|--atlas-smoke-test --font PATH [--font-size PIXELS]\n"
-                     "       ascii-engine --grid-preview|--grid-smoke-test --font PATH [--font-size PIXELS]\n"
-                     "                    [--pattern mapping|wave] [--foreground RRGGBB] [--background RRGGBB]\n"
-                     "       ascii-engine --scene-preview --font PATH [--font-size PIXELS] [--fps FPS]\n"
-                     "                    [--speed SPEED] [--scale SCALE] [--foreground RRGGBB] [--background RRGGBB]\n"
-                     "       ascii-engine --scene-smoke-test --font PATH [--font-size PIXELS] [--fps FPS]\n"
-                     "  Space pauses/resumes the flow scene. Escape closes the preview.\n"
-                     "  No options opens the plain Wayland preview.\n"
-                     "  Smoke tests exit after one frame, or three for the animated scene.\n"
-                     "  Font size defaults to 24 for the atlas and 16 for grid and scene previews.\n"
-                     "  Flow defaults: 30 FPS (1-120), speed 0.5 (0.01-8), scale 1 (0.125-8).\n"
-                     "  The grid defaults to wave with foreground EBEBEB and background 141414.\n";
+        std::cout
+            << "Usage: ascii-engine [--help | --version | --smoke-test]\n"
+               "       ascii-engine --atlas-preview|--atlas-smoke-test --font PATH [--font-size PIXELS]\n"
+               "       ascii-engine --grid-preview|--grid-smoke-test --font PATH [--font-size PIXELS]\n"
+               "                    [--pattern mapping|wave] [--foreground RRGGBB] [--background RRGGBB]\n"
+               "       ascii-engine --scene-preview --font PATH [--font-size PIXELS] [--fps FPS]\n"
+               "                    [--speed SPEED] [--scale SCALE] [--foreground RRGGBB] [--background "
+               "RRGGBB]\n"
+               "       ascii-engine --scene-smoke-test --font PATH [--font-size PIXELS] [--fps FPS]\n"
+               "  --list-scenes [--scene-dir PATH]; scene preview accepts --scene ID and --scene-dir "
+               "PATH.\n"
+               "  PgUp/PgDn switch, F5 reloads, F6 rescans; Tab selects a parameter, -/= adjusts, Home "
+               "resets.\n"
+               "  --interaction none|water|flow; 0/1/2 switch presets. H/M/C/B/R toggle "
+               "hover/move/click/hold/release.\n"
+               "  --hover|--move|--click|--hold|--release on|off; --mouse-radius, --mouse-strength,\n"
+               "  --ripple-speed, --ripple-strength, --ripple-wavelength, --ripple-width, "
+               "--ripple-damping,\n"
+               "  --motion-distance, --motion-interval and --hold-interval accept numeric values.\n"
+               "  Space pauses/resumes the flow scene. Escape closes the preview.\n"
+               "  No options opens the plain Wayland preview.\n"
+               "  Smoke tests exit after one frame, or three for the animated scene.\n"
+               "  Font size defaults to 24 for the atlas and 16 for grid and scene previews.\n"
+               "  Flow defaults: 30 FPS (1-120), speed 0.5 (0.01-8), scale 1 (0.125-8).\n"
+               "  The grid defaults to wave with foreground EBEBEB and background 141414.\n";
         return EXIT_SUCCESS;
     }
     if (option == "--smoke-test") {

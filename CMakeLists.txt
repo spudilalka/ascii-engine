@@ -5,6 +5,7 @@ find_package(SDL3 3.2 CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLES REQUIRED IMPORTED_TARGET glesv2)
 find_package(Freetype REQUIRED)
+pkg_check_modules(TOML REQUIRED IMPORTED_TARGET tomlplusplus)
 
 function(configure_ascii_target target)
     set_target_properties(${target} PROPERTIES
@@ -19,12 +20,18 @@ function(configure_ascii_target target)
     )
 endfunction()
 
+add_library(ascii-packages STATIC src/scene/package.cpp)
+target_include_directories(ascii-packages PUBLIC src)
+target_link_libraries(ascii-packages PRIVATE PkgConfig::TOML)
+target_compile_definitions(ascii-packages PRIVATE ASCII_SCENE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/scenes" ASCII_SHADER_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+configure_ascii_target(ascii-packages)
+
 add_library(ascii-glyph-atlas STATIC src/font/glyph_atlas.cpp)
 target_include_directories(ascii-glyph-atlas PUBLIC src)
 target_link_libraries(ascii-glyph-atlas PRIVATE Freetype::Freetype)
 configure_ascii_target(ascii-glyph-atlas)
 
-add_library(ascii-grid STATIC src/grid/ascii_grid.cpp src/grid/test_patterns.cpp src/scene/animation.cpp)
+add_library(ascii-grid STATIC src/grid/ascii_grid.cpp src/grid/test_patterns.cpp src/scene/animation.cpp src/scene/interaction.cpp)
 target_include_directories(ascii-grid PUBLIC src)
 configure_ascii_target(ascii-grid)
 
@@ -35,7 +42,7 @@ add_library(ascii-render STATIC
     src/scene/flow_scene.cpp
     src/render/shader_program.cpp
 )
-target_link_libraries(ascii-render PUBLIC ascii-grid PkgConfig::GLES)
+target_link_libraries(ascii-render PUBLIC ascii-grid ascii-packages PkgConfig::GLES)
 configure_ascii_target(ascii-render)
 
 add_executable(ascii-engine src/main.cpp src/preview.cpp src/scene_preview.cpp)
@@ -61,8 +68,12 @@ if(BUILD_TESTING)
     add_executable(animation-tests tests/animation_tests.cpp)
     target_link_libraries(animation-tests PRIVATE ascii-grid)
     configure_ascii_target(animation-tests)
+    add_executable(package-tests tests/package_tests.cpp)
+    target_link_libraries(package-tests PRIVATE ascii-packages)
+    configure_ascii_target(package-tests)
+    add_test(NAME scene-packages COMMAND package-tests)
     add_test(NAME scene-animation COMMAND animation-tests)
-    set_tests_properties(glyph-bitmap glyph-atlas ascii-grid scene-animation PROPERTIES LABELS cpu)
+    set_tests_properties(glyph-bitmap glyph-atlas ascii-grid scene-animation scene-packages PROPERTIES LABELS cpu)
 
     option(ASCII_ENGINE_GPU_TESTS "Enable GPU readback tests in a real Wayland session" OFF)
     if(ASCII_ENGINE_GPU_TESTS)

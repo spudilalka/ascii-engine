@@ -6,16 +6,28 @@ ascii-engine is a Linux project for a lightweight, GPU-accelerated ASCII wallpap
 
 Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The animated flow preview generates a grid of glyph indices on the GPU and renders it through the same glyph renderer. Static previews redraw on window events. Native desktop wallpaper integration is a future milestone.
 
+### External scene library
+
+List packages without a graphics session or launch a package in the Wayland preview.
+
+```sh
+./build/release/ascii-engine --list-scenes
+./build/release/ascii-engine --scene-preview --scene water --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf
+./build/release/ascii-engine --list-scenes --scene-dir /path/to/my/scenes
+```
+
+Page Up/Down switches scenes, F5 reloads the active package, and F6 discovers newly added directories. Tab selects a parameter, minus/equal decreases/increases it, and Home restores parameter defaults. These controls work while paused. The library ships Flow, Water and Orbit. To create another wallpaper, follow the [scene authoring guide](docs/scene-authoring.md).
+
 ## Planned features
 
 - Additional procedural GLSL scenes, ASCII image conversion, and animated scene transitions.
-- Mouse-driven and audio-reactive effects.
+- Audio-reactive effects and additional pointer bindings.
 - Configurable glyph sets, fonts, palettes, and scene parameters with live reloading.
 - Multiple monitors and adaptive rendering.
 
 ## Technical stack
 
-The build requires a C++23 compiler, CMake 3.25 or newer, Ninja, `pkg-config`, SDL3 3.2 or newer with CMake package files, an OpenGL ES development library with GLES3 headers and a `glesv2` pkg-config module, and the FreeType development library. SDL3 provides the temporary preview backend and manages the context through EGL. The application links SDL3 and GLES directly and uses FreeType to rasterize the atlas.
+The build requires a C++23 compiler, CMake 3.25 or newer, Ninja, `pkg-config`, SDL3 3.2 or newer with CMake package files, an OpenGL ES development library with GLES3 headers and a `glesv2` pkg-config module, the FreeType development library, and toml++ with its tomlplusplus pkg-config module. SDL3 provides the temporary preview backend and manages the context through EGL. The application links SDL3 and GLES directly and uses FreeType to rasterize the atlas.
 
 The proposed rendering stack uses EGL and OpenGL ES 3.x with GLSL. Native Wayland client APIs and the wlr-layer-shell protocol are candidates for wallpaper integration. PipeWire and an FFT implementation are planned for audio, with Unix domain sockets proposed for IPC. See [Architecture](docs/architecture.md) for the rationale and validation criteria.
 
@@ -86,6 +98,42 @@ Space pauses and resumes the flow. Escape closes the window. Resize while paused
 | `--font-size` | Integer 1–256 | 16 | Rasterization size in pixels, subject to font coverage |
 
 The smoke mode accepts `--font`, `--font-size`, and `--fps` and exits after three successful animated submissions. The GPU correctness test separately checks that the glyph indices change with time.
+
+## Interactive ASCII water
+
+Run from the repository root with a local monospace font. Move inside the grid, click at two different positions and move away. The circular wave packets continue to travel and interfere. Holding the left button emits a train of waves.
+
+```sh
+font=/usr/share/fonts/liberation/LiberationMono-Regular.ttf
+./build/release/ascii-engine --scene-preview --font "$font" --interaction water
+./build/release/ascii-engine --scene-preview --font "$font" --interaction flow
+./build/release/ascii-engine --scene-preview --font "$font" --interaction none
+```
+
+| Key | Action while running |
+| --- | --- |
+| 0 / 1 / 2 | Original flow without interaction (default) / Water / interactive Flow |
+| H / M / C / B / R | Toggle hover / motion trail / press / periodic hold / release |
+| Space / Escape | Freeze or resume the last displayed state / close |
+
+Water adds local repulsion and traveling rings to a dark surface. Flow bends the original field into a vortex. Movement emits small ripples, left press a stronger ripple, right press a faster shockwave. Left hold repeats and optional left release emits a shockwave. Middle is available for in-code bindings. Switching presets clears disturbances and held states. Toggle settings persist across presets. A trigger toggle stops future emissions; existing disturbances complete their lifetimes.
+
+Use `--hover`, `--move`, `--click`, `--hold`, or `--release` with `on` or `off`. All except release start enabled. Example: `--interaction water --move off --release on --ripple-wavelength 64 --hold-interval 0.45`.
+
+| Scene-preview option | Default | Range and units |
+| --- | ---: | --- |
+| `--mouse-radius` | 150 | 1–4000 physical pixels |
+| `--mouse-strength` | 0.55 | 0–4 distortion gain |
+| `--ripple-speed` | 170 | 1–2000 physical pixels/s |
+| `--ripple-strength` | 1 | 0–4 amplitude multiplier |
+| `--ripple-wavelength` | 48 | 4–1000 physical pixels |
+| `--ripple-width` | 72 | 1–1000 physical pixels, Gaussian envelope |
+| `--ripple-damping` | 1 | 0–10 inverse seconds |
+| `--motion-distance` | 18 | 1–1000 physical pixels since the last emission |
+| `--motion-interval` | 0.075 | 0.01–10 active seconds |
+| `--hold-interval` | 0.32 | 0.01–10 active seconds |
+
+Pointer interaction is local to the preview. Distances below a glyph cell can be undersampled. Increase wavelength or reduce font size for smoother rings.
 
 ## CPU tests
 

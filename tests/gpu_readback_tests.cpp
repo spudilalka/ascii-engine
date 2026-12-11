@@ -3,6 +3,8 @@
 #include "render/atlas_preview.hpp"
 
 #include "scene/flow_scene.hpp"
+#include <fstream>
+#include <unistd.h>
 #include <numbers>
 #include <SDL3/SDL.h>
 
@@ -239,10 +241,13 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
 {
     FlowScene scene;
     AsciiGridRenderer renderer;
-    require(renderer.initialize(atlas) && scene.initialize(atlas, 1.25F), "Flow initialization failed");
+    require(renderer.initialize(atlas) && scene.initialize(atlas, 1.25F, readPackage(defaultScenes()/"flow")), "Flow initialization failed");
     const auto lookup = makeDensityLookup(atlas);
+    InteractionFrame input;
+    InteractionConfig config;
+    std::optional<double> fixedLevel;
     const auto readGrid = [&](GridSize size, double t) {
-        require(scene.generate(size, t), "Flow generation failed");
+        require(scene.generate(size, t, input, config), "Flow generation failed");
         const auto view = scene.grid();
         require(view.name && view.size == size, "Generated grid dimensions differ");
         GLuint readFbo{};
@@ -264,11 +269,35 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
         constexpr double tau = 2 * std::numbers::pi;
         for (int y = 0; y < size.rows; ++y) {
             for (int x = 0; x < size.columns; ++x) {
-                const double px = ((x + 0.5) * atlas.cellWidth - w / 2) * 1.25 / std::min(w, h);
-                const double py = ((y + 0.5) * atlas.cellHeight - h / 2) * 1.25 / std::min(w, h);
+                const double cx = (x + .5) * atlas.cellWidth, cy = (y + .5) * atlas.cellHeight;
+                const double dx = cx - input.cursor.x, dy = cy - input.cursor.y;
+                const double hover = input.influence * config.strength *
+                                     std::exp(-(dx * dx + dy * dy) / (config.radius * config.radius));
+                const bool vortex = input.preset == Preset::Flow;
+                const double px = (cx + hover * (vortex ? -dy : dx) - w / 2) * 1.25 / std::min(w, h);
+                const double py = (cy + hover * (vortex ? dx : dy) - h / 2) * 1.25 / std::min(w, h);
                 const double phase = 2 * py + 0.45 * std::sin(tau * (1.2 * px + 0.10 * t)) +
                                      0.30 * std::cos(tau * (px - py - 0.15 * t)) + 0.20 * t;
-                const double bin = 63 * (0.5 + 0.5 * std::sin(tau * phase));
+                double level = .5 + .5 * std::sin(tau * phase);
+                const bool water = input.preset == Preset::Water;
+                if (water)
+                    level = .035 + .026 * level + .15 * std::abs(hover);
+                double signal = 0;
+                for (int i = 0; i < input.count; ++i) {
+                    const auto* v = input.waves.data() + 4 * i;
+                    const bool shock = v[3] < 0;
+                    const double age = v[2], front = age * config.speed * (shock ? 1.6 : 1);
+                    const double offset = std::hypot(cx - v[0], cy - v[1]) - front;
+                    const double u = offset / (config.width * (shock ? .55 : 1));
+                    const double fade = std::clamp((waveLifetime - age) / .65, 0., 1.);
+                    if (std::abs(u) < 3.5)
+                        signal += std::abs(v[3]) * config.amplitude * fade * fade * (3 - 2 * fade) *
+                                  std::exp(-config.damping * age - u * u) *
+                                  std::cos(tau * offset / (config.wavelength * (shock ? 1.45 : 1)));
+                }
+                level +=
+                    (water ? std::abs(signal) : signal) / (1 + std::abs(signal)) * (water ? 1.45 : .55);
+                const double bin = 63 * std::clamp(fixedLevel.value_or(level), 0., 1.);
                 const auto value = rgba[4 * (y * size.columns + x)];
                 require(value < asciiGlyphCount, "Invalid procedural glyph index");
                 // Near a half-bin, allow float transcendental rounding on either side.
@@ -300,8 +329,67 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
         };
         return std::array<int, 3>{mix(16, 224), mix(32, 90), mix(64, 51)};
     }, "Animated borrowed grid with custom colors");
+    require(scene.activate(readPackage(defaultScenes()/"water"),false),"Load water");
+    input.preset = Preset::Water;
+    const auto calm = readGrid(size, .75);
+    input.count = 1;
+    input.waves = {atlas.cellWidth * .5f, atlas.cellHeight * 2.5f, 0, 1.25f};
+    const auto impact = readGrid(size, .75);
+    input.waves[2] = .6f;
+    const auto ring = readGrid(size, .75);
+    require(ring != impact && ring != calm && ring == readGrid(size, .75), "Ripple expansion/determinism");
+    input.waves[2] = 2.999f;
+    require(readGrid(size, .75) == calm, "Expired wave failed to fade");
+    input.waves[2] = .6f;
+    input.count = 2;
+    input.waves[4] = width - 1;
+    input.waves[5] = height - 1;
+    input.waves[6] = .35f;
+    input.waves[7] = -1.25f;
+    require(readGrid(size, .75) != ring, "Shockwave superposition");
+    input.cursor = {atlas.cellWidth * .5f, atlas.cellHeight * .5f};
+    input.influence = .9f;
+    readGrid(size, .75);
+    require(scene.activate(readPackage(defaultScenes()/"flow"),false),"Load flow");
+    input.preset = Preset::Flow;
+    readGrid(size, .75);
+    input = {};
+    require(readGrid(size, .75) == first, "Restoring disabled flow");
     require(scene.generate({}, 3) && scene.grid().size == GridSize{}, "Empty procedural grid failed");
     require(readGrid({7, 19}, 4).size() == 133, "Resized integer grid failed");
+    auto flow = scene.active();
+    auto missing = flow;
+    missing.directory /= "absent";
+    require(!scene.activate(missing, false) && readGrid(size, .75) == first, "Failed switch changed flow");
+    auto orbit = readPackage(defaultScenes() / "orbit");
+    require(scene.activate(orbit, false) && scene.generate(size, 1), "External example");
+    require(!scene.setParameter(0, true) && !scene.setParameter(0, 1000) && scene.setParameter(0, 5),
+            "Typed live updates");
+    require(scene.activate(orbit, true) && scene.generate(size, 1), "Example reload");
+
+    std::string pattern = (fs::current_path() / "reload-test-XXXXXX").string();
+    require(mkdtemp(pattern.data()) != nullptr, "Create reload fixture");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup()
+        {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } tmp{pattern};
+    fs::copy(flow.directory, tmp.path / "flow", fs::copy_options::recursive);
+    auto copy = readPackage(tmp.path / "flow");
+    auto entry = copy.directory / copy.entry;
+    std::ofstream(entry) << "float scene(vec2 p){return param_brightness;}";
+    require(scene.activate(copy, false) && scene.setParameter(0, .4f), "Load parameter fixture");
+    fixedLevel = .4;
+    const auto before = readGrid(size, 1);
+    std::ofstream(entry) << "float scene(vec2 p){ broken shader }";
+    require(!scene.activate(copy, true) && readGrid(size, 1) == before, "Failed reload changed pixels");
+    std::ofstream(entry) << "float scene(vec2 p){return param_brightness * 0.5;}";
+    fixedLevel = .2;
+    require(scene.activate(copy, true) && readGrid(size, 1) != before,
+            "Reload lost value or failed to update pixels");
 }
 
 } // namespace

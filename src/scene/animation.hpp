@@ -2,7 +2,9 @@
 
 #include "grid/test_patterns.hpp"
 
+#include "scene/interaction.hpp"
 #include <chrono>
+#include <string>
 #include <string_view>
 
 namespace ascii_engine {
@@ -11,6 +13,9 @@ struct AnimationSettings {
     int fps = 30;
     float speed = 0.5F;
     float scale = 1.0F;
+    InteractionConfig interaction;
+    std::string sceneId, sceneDirectory;
+    bool explicitInteraction{};
 };
 
 std::optional<int> parseFps(std::string_view value);

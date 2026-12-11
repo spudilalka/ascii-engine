@@ -39,7 +39,7 @@ The mapping producer cycles through all 95 indices in row-major order. The wave 
 
 ## Animated flow pipeline
 
-`FlowScene` owns an embedded GLSL ES 3.00 program, a framebuffer, and a level-zero `GL_R8UI` texture with one byte per cell. The preview destroys scene and renderer resources while the context is current. The scene API accepts complete-cell dimensions and scene time and exposes a borrowed texture view. It has no SDL or compositor dependency.
+`FlowScene` owns a replaceable GLSL ES 3.00 scene program, a framebuffer, and a level-zero `GL_R8UI` texture with one byte per cell. The preview destroys scene and renderer resources while the context is current. The scene API accepts complete-cell dimensions and scene time and exposes a borrowed texture view. It has no SDL or compositor dependency.
 
 1. Bind the scene draw framebuffer, set the viewport to columns × rows, disable blending, depth, stencil and scissor tests, and draw one fullscreen triangle. Each fragment writes an unsigned atlas index. Attachment row zero represents the output's top row because the glyph pass fetches the grid using logical top-down coordinates. This shader has no texture samplers.
 2. Bind the window framebuffer, set its pixel viewport, and draw a second fullscreen triangle. The existing renderer fetches the borrowed grid and the `GL_R8` atlas and colors coverage and margins. Both passes cover their targets. A drawable with zero complete cells needs only a background clear.
@@ -47,6 +47,12 @@ The mapping producer cycles through all 95 indices in row-major order. The wave 
 The scene validates dimensions, byte-count bounds and `GL_MAX_TEXTURE_SIZE` before allocating. It checks framebuffer completeness when attaching storage. The integer texture uses nearest filtering and clamp-to-edge sampling. Storage changes only when positive grid dimensions differ from the last allocation, and the framebuffer object survives resizes. The steady-state passes share the texture directly, without CPU grid uploads, readback, or explicit GPU synchronization.
 
 The field combines a vertical sine wave with horizontal and diagonal phase distortions. Cell centers are expressed in physical glyph pixels and normalized by the shorter grid extent on both axes. `scale` controls spatial frequency. The time uniform is active seconds multiplied by `speed`, wrapped at the common period of 20 scene seconds. At initialization, the CPU sorts the wave palette (` .:-=+*#%@`) by measured coverage, resolves each of 64 intensity bins to the nearest density, and uploads the atlas indices in one unsigned uniform array. Bin zero always selects space. The shader rounds the normalized field to the nearest bin.
+
+## Scene packages and program lifetime
+
+The CPU package library uses the installed toml++ parser and searches a configured root on startup or F6. It produces metadata, typed defaults and a deterministic ID index independently of SDL and GLES. The preview owns navigation and trigger state. FlowScene owns the persistent grid texture and framebuffer plus the active program, current values and cached uniform locations. The engine supplies the shader ABI, a fullscreen vertex shader, density mapping and the final glyph pass. Packages supply field functions, defaults and an interaction profile. See [Scene authoring](scene-authoring.md).
+
+Switching and F5 stage fresh metadata, expanded GLSL, a linked program, and validated uniform values before replacing the active objects. A failed load leaves the current scene available for rendering and retry, including after a failed rescan or package removal. Manual actions may allocate and block for compilation. A running frame performs no package I/O, compilation or parameter-name lookup. Switching resets parameters and pointer disturbances and retains the active clock. Reload keeps compatible values; changing the effective interaction profile clears its disturbances. Earlier interaction-level TOML sketches below describe future custom bindings.
 
 ## Preview scheduling
 
@@ -71,3 +77,56 @@ Possible scene inputs include elapsed time, pointer coordinates, audio spectrum,
 | Unix domain sockets | Provide machine-local IPC through OS facilities. Define request and access rules when external controls are implemented. |
 
 The engine excludes Qt, QML, Electron, GTK, Chromium, and full game engines. Introduce dependencies only when an assigned milestone demonstrates the need.
+
+## Pointer input and analytical water
+
+SDL supplies window-local logical coordinates. Each component is multiplied by framebuffer size / logical size on that axis, then the integer top-left grid margin is subtracted. The grid origin matches the glyph pass. Cell centers use physical glyph width and height. Margin and empty-grid hits have no effect. Existing wave centers retain their physical distance from the top-left grid origin through a resize.
+
+The backend maps SDL events to position, availability and independent button transitions. The interaction state only sees grid pixels and unwrapped active seconds. It handles hover, motion, press, hold and release. One hover binding chooses radial repulsion or tangential vortex; movement and each of the three buttons' press/hold/release slots can choose disabled, ripple or shock. These typed bindings exclude other trigger/effect combinations. Canceling input clears all holds. CPU smoothing for both cursor and influence uses `1-exp(-14*dt)`. The event loop samples input without requesting an extra render per event. Hold deadlines skip missed periods and produce at most one impulse per held button per frame.
+
+Motion needs both the distance and interval thresholds since the last emission. Its gain is 0.36, compared with 1.25 on press, 0.72 on hold and 0.8 on release. The ordered array stores up to 16 impulses. Expiration removes records aged three seconds; overflow evicts the oldest surviving record. The last displayed state is checkpointed for pause and suspension. Events received during pause do not queue disturbances. Restoring starts with cleared holds. Base speed and phase wrapping affect only the flow pattern.
+
+The scene program receives one vec4 per active impulse with center, age and signed attenuated gain (negative selects shock). Temporal attenuation is shared across cells and computed once per record on the CPU. GPU calculations use physical pixels. In the equations below, `age` is active seconds and `r` is distance to the original center.
+
+```glsl
+offset = r - age * speed;                // shock: 1.6 times speed
+u = offset / width;                      // shock: 0.55 times width
+wave = gain * cos(tau*offset/wavelength) * exp(-u*u); // shock: 1.45 times wavelength
+```
+
+Gain includes `exp(-damping*age)` and a smoothstep fade over the final 0.65 s. Cells beyond 3.5 envelope widths skip the carrier. Signed contributions interfere before compression. Water uses `0.035 + 0.026*flow + 0.15*abs(hover) + 1.45*abs(sum)/(1+abs(sum))`. Interactive Flow adds `0.55*sum/(1+abs(sum))` to the distorted base. The hover displacement is `strength*influence*exp(-dot(delta,delta)/(radius*radius))` times either the radial offset or its 90-degree rotation. Original Flow uses zero influence and zero impulses. Quantization to the existing density lookup is the final step.
+
+The GL_R8UI generation and atlas passes still require two draws. The scene links once and checks fragment uniform capacity conservatively at 89 vectors, within the GLES 3.0 minimum of 224. Active impulses use up to 256 bytes of uniform payload. Preset and trigger switches need no new GPU resources.
+
+### Future configuration sketch
+
+A future loader could populate the same binding slots and parameters. The preview currently uses code defaults and CLI overrides.
+
+```toml
+[interaction.hover]
+effect = "vortex"
+radius = 150
+strength = 0.55
+[interaction.move]
+effect = "ripple"
+min_distance = 18
+emit_interval = 0.075
+[interaction.press.right]
+effect = "shockwave"
+[interaction.hold.left]
+effect = "ripple"
+emit_interval = 0.32
+[interaction.release.middle]
+enabled = true
+effect = "ripple"
+```
+
+### Wallpaper input research on Hyprland 0.56.2
+
+A single successful `hyprctl -j cursorpos` query verified a compositor-global position snapshot. Successive queries could approximate motion, with polling overhead and missed intermediate samples. The documented IPC event socket has no general motion, button press/release or held-state stream. The desktop engine does not query it. [Hyprland IPC](https://wiki.hypr.land/ipc/)
+
+The local registry advertised wl_seat v9, layer-shell v5, relative-pointer v1, virtual-pointer v2 and Hyprland global-shortcuts, focus-grab and input-capture managers. Relative motion follows pointer focus. Virtual pointer creates synthetic events. A registered shortcut delivers its own activation, and dedicated capture/grab protocols have different delivery or permission requirements. None of those globals establishes passive access to another client's clicks.
+
+By protocol, a hit-testable exposed background-layer surface can receive pointer enter, motion and button transitions and derive holds from matched presses/releases. An overlapping input-accepting application receives the events over its region. A committed empty wl_surface input region makes the wallpaper click-through and ineligible for those pointer events even on its exposed pixels. These deductions concern normal hit testing and pointer focus; they have not been tested on a wallpaper surface in this milestone. [Wayland surface and pointer specification](https://wayland.freedesktop.org/docs/html/apa.html)
+
+The installed Hyprland development headers declare compositor-side cancellable mouse move and button events in `src/event/EventBus.hpp`, and the button record includes button identity and pressed/released state in `src/devices/IPointer.hpp`. These are candidates for an explicitly enabled, version-matched compositor plugin which observes without consuming events. Header inspection verifies the interface, not plugin delivery under lock, grabs or other security boundaries. Start future integration with surface-local input; evaluate compositor assistance separately for covered-wallpaper effects.
