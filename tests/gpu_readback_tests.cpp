@@ -244,6 +244,7 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
     AsciiGridRenderer renderer;
     require(renderer.initialize(atlas) && scene.initialize(atlas, 1.25F, readPackage(defaultScenes()/"flow")), "Flow initialization failed");
     const auto lookup = makeDensityLookup(atlas);
+    const auto ramp = makeLowDensityRamp(atlas, lookup);
     InteractionFrame input;
     InteractionConfig config;
     std::optional<double> fixedLevel;
@@ -298,13 +299,25 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
                 }
                 level +=
                     (water ? std::abs(signal) : signal) / (1 + std::abs(signal)) * (water ? 1.45 : .55);
-                const double bin = 63 * std::clamp(fixedLevel.value_or(level), 0., 1.);
+                auto expected = [&](double value) {
+                    if (water && value > 0.0 && value < std::max(ramp[0], ramp[2])) {
+                        constexpr int bayer[4][4]{{0, 8, 2, 10}, {12, 4, 14, 6},
+                                                  {3, 11, 1, 9}, {15, 7, 13, 5}};
+                        const double threshold = (bayer[y % 4][x % 4] + 0.5) / 16;
+                        if (value < ramp[0])
+                            value = value / ramp[0] > threshold ? ramp[1] : 0.0;
+                        else
+                            value = (value - ramp[0]) / (ramp[2] - ramp[0]) > threshold ? ramp[3] : ramp[1];
+                    }
+                    return lookup[std::lround(63 * std::clamp(value, 0., 1.))];
+                };
                 const auto value = rgba[4 * (y * size.columns + x)];
                 require(value < asciiGlyphCount, "Invalid procedural glyph index");
-                // Near a half-bin, allow float transcendental rounding on either side.
-                const auto low = std::clamp(std::lround(bin - 0.0001), 0L, 63L);
-                const auto high = std::clamp(std::lround(bin + 0.0001), 0L, 63L);
-                require(value == lookup[low] || value == lookup[high], "Flow formula or orientation differs");
+                // Allow float rounding either side of a lookup or dither threshold.
+                const double intensity = fixedLevel.value_or(level);
+                require(value == expected(intensity) || value == expected(intensity - 0.000002) ||
+                            value == expected(intensity + 0.000002),
+                        "Scene formula, dark ramp or orientation differs");
                 indices.push_back(value);
             }
         }
@@ -339,7 +352,7 @@ void verifyFlow(const GlyphAtlas& atlas, ReadbackTarget& target)
     input.waves[2] = .6f;
     const auto ring = readGrid(size, .75);
     require(ring != impact && ring != calm && ring == readGrid(size, .75), "Ripple expansion/determinism");
-    input.waves[2] = 2.999f;
+    input.waves[2] = waveLifetime;
     require(readGrid(size, .75) == calm, "Expired wave failed to fade");
     input.waves[2] = .6f;
     input.count = 2;
@@ -412,6 +425,55 @@ std::vector<GLuint> readIndices(GridTextureView view)
     cells.resize(cells.size() / 4);
     require(glGetError() == GL_NO_ERROR, "Agent grid readback failed");
     return cells;
+}
+
+void verifyWaterAcrossFontSizes(const char* font)
+{
+    const auto atlas = generateGlyphAtlas(font, 16);
+    const auto water = readPackage(defaultScenes() / "water");
+    const auto koi = readPackage(defaultScenes() / "koi-pond");
+    FlowScene scene;
+    require(scene.initialize(atlas, 1, water), "Water font test initialization");
+
+    for (const auto& package : {water, koi}) {
+        require(scene.activate(package, false), "Activate water font test scene");
+        if (package.agents) {
+            const auto& definitions = scene.active().parameters;
+            const auto count = std::ranges::find(definitions, "fish_count", &Parameter::id);
+            const auto wake = std::ranges::find(definitions, "wake_strength", &Parameter::id);
+            require(count != definitions.end() && wake != definitions.end() &&
+                        scene.setParameter(count - definitions.begin(), 1) &&
+                        scene.setParameter(wake - definitions.begin(), 0.f),
+                    "Isolate water outside the fish");
+        }
+        for (int pixels : {8, 10, 16, 24}) {
+            const auto fontAtlas = generateGlyphAtlas(font, pixels);
+            const auto size = completeCells(780, 460, fontAtlas.cellWidth, fontAtlas.cellHeight);
+            require(scene.replaceAtlas(fontAtlas, size), "Change water font size");
+            require(scene.generate(size, 0), "Generate still water");
+            const auto first = readIndices(scene.grid());
+            require(scene.generate(size, 2.5), "Animate water");
+            const auto later = readIndices(scene.grid());
+            // activeSeconds stays fixed so the fish itself cannot contribute to the delta.
+            std::size_t shifted = 0;
+            for (size_t i = 0; i < first.size(); ++i)
+                shifted += first[i] != later[i];
+            std::cout << package.id << " at " << pixels << " px: " << shifted << " of " << first.size()
+                      << " cells animated (fish held still)\n";
+            require(shifted >= first.size() / 20, "Dark water flattened to a single glyph after font change");
+
+            InteractionFrame input;
+            input.count = 1;
+            input.waves = {size.columns * fontAtlas.cellWidth * .5f, size.rows * fontAtlas.cellHeight * .5f,
+                           .35f, .36f}; // Same gain as a motion ripple.
+            require(scene.generate(size, 2.5, input), "Generate a weak ripple");
+            const auto disturbed = readIndices(scene.grid());
+            std::size_t changed = 0;
+            for (std::size_t i = 0; i < later.size(); ++i)
+                changed += later[i] != disturbed[i];
+            require(changed >= later.size() / 25, "Weak ripple disappeared after font change");
+        }
+    }
 }
 
 void verifyAgents(const GlyphAtlas& atlas)
@@ -535,6 +597,57 @@ void verifyRuntime(const GlyphAtlas& atlas, const char* font)
             std::abs(runtime.sceneTime(7) - phase - .8) < 1e-8, "Speed change jumps in time");
     require(call("set-fps", ipc::object({{"value", 60}}))["ok"].asBool() && runtime.fps == 60,
             "Runtime target FPS");
+    require(call("set-scene", ipc::object({{"id", "koi-pond"}}))["ok"].asBool(), "Load koi for font swap");
+    require(call("set-parameter", ipc::object({{"id", "fish_count"}, {"value", 16}}))["ok"].asBool(),
+            "Select agent count");
+    require(!call("set-parameter", ipc::object({{"id", "fish_count"}, {"value", 4}, {"scene", "flow"}}))["ok"]
+                 .asBool(),
+            "Stale Studio edit was accepted");
+    runtime.interaction.config.enabled[Movement] = false;
+    require(scene.generate(runtime.grid, phase, {}, {}, 6), "Generate original font grid");
+    const auto original = readIndices(scene.grid());
+    const auto originalTexture = scene.grid().name;
+    const auto* agents = scene.agents();
+    const auto pose = agents->frame().pose;
+    require(!call("set-parameter", ipc::object({{"id", "fish_count"}, {"value", 4}, {"scene", "koi-pond"},
+                                                {"revision", before["sceneRevision"]}}))["ok"].asBool(),
+            "A previous activation of the same scene was accepted");
+    const auto beforeFont = call("get-state")["result"];
+    const double beforeFontTime = runtime.sceneTime(6);
+    require(!call("set-font-size", ipc::object({{"value", 257}}))["ok"].asBool() &&
+                !call("set-font", ipc::object({{"value", "/nonexistent/ascii-engine-test.ttf"}}))["ok"]
+                     .asBool() &&
+                call("get-state")["result"] == beforeFont && readIndices(scene.grid()) == original,
+            "Rejected font disturbed working render state");
+    require(!scene.replaceAtlas(atlas, {runtime.glyphRenderer().maxTextureSize() + 1, 1}) &&
+                scene.grid().name == originalTexture && readIndices(scene.grid()) == original,
+            "Invalid target texture dimensions discarded the active grid");
+
+    require(call("set-font-size", ipc::object({{"value", 16}}))["ok"].asBool() && runtime.fontSize == 16 &&
+                runtime.cellWidth != atlas.cellWidth && scene.agents() == agents &&
+                agents->frame().pose == pose && runtime.sceneTime(6) == beforeFontTime && runtime.paused &&
+                !runtime.interaction.config.enabled[Movement] && std::get<int>(scene.parameter(0)) == 16 &&
+                runtime.grid == completeCells(320, 240, runtime.cellWidth, runtime.cellHeight),
+            "Font size transaction lost runtime state or geometry");
+    require(scene.generate(runtime.grid, phase, {}, {}, 6) && scene.grid().name != originalTexture &&
+                !readIndices(scene.grid()).empty(),
+            "Rebuilt scene grid");
+
+    std::string pattern = (fs::current_path() / "font-test-XXXXXX").string();
+    require(mkdtemp(pattern.data()), "Create font test fixture");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup()
+        {
+            std::error_code e;
+            fs::remove_all(path, e);
+        }
+    } tmp{pattern};
+    const auto copy = tmp.path / "copy.ttf";
+    fs::copy_file(font, copy);
+    require(call("set-font", ipc::object({{"value", copy.string()}}))["ok"].asBool() &&
+                runtime.font == copy && scene.agents() == agents && agents->frame().pose == pose,
+            "Font file transaction lost runtime state");
 }
 
 } // namespace
@@ -553,6 +666,7 @@ int main(int argc, char* argv[])
         verifyFlow(atlas, target);
         verifyRuntime(atlas, argv[1]);
         verifyAgents(atlas);
+        verifyWaterAcrossFontSizes(argv[1]);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

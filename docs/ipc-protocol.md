@@ -36,7 +36,7 @@ Use a Unix domain stream. Each message is one compact UTF-8 JSON object terminat
 
 The four request fields are required. IDs are nonempty strings up to 64 bytes. Command names are strings up to 48 bytes. JSON uses a strict JsonCpp parser with duplicate-key rejection and a nesting limit of 32. Send `args: {}` for a command without arguments.
 
-Errors include `invalid_request`, `version`, `too_large`, `busy`, `unavailable`, `invalid_args`, `unknown_command`, `not_found`, `scan_failed`, `scene_failed` and `internal`. When the envelope is invalid the response ID can be null. An oversized request closes the connection after an error. Commands already admitted may execute after a client disconnects. After a timeout, query state before retrying a mutation.
+Errors include `invalid_request`, `version`, `too_large`, `busy`, `unavailable`, `invalid_args`, `unknown_command`, `not_found`, `scan_failed`, `scene_failed`, `font_failed`, `stale_scene` and `internal`. When the envelope is invalid the response ID can be null. An oversized request closes the connection after an error. Commands already admitted may execute after a client disconnects. After a timeout, query state before retrying a mutation.
 
 ## Commands
 
@@ -46,10 +46,12 @@ Errors include `invalid_request`, `version`, `too_large`, `busy`, `unavailable`,
 | get-state, list-scenes, get-scene, get-parameters, get-interaction | {} | none |
 | set-scene | id (string) | ID |
 | rescan-scenes, reload | {} | none |
-| set-parameter | id (string), value (manifest type) | ID JSON_VALUE |
-| reset-parameters | {} | none |
+| set-parameter | id (string), value (manifest type), optional scene (expected ID) and revision (from sceneRevision) | ID JSON_VALUE |
+| reset-parameters | optional scene (expected ID) and revision (from sceneRevision) | none |
 | set-fps | value (integer 1–120) | FPS |
 | set-speed | value (number 0.01–8) | SPEED |
+| set-font | value (absolute engine-visible font path) | PATH |
+| set-font-size | value (integer 1–256) | PIXELS |
 | set-foreground, set-background | value (six RGB hex digits) | RRGGBB |
 | set-interaction | name (string), value (typed as below) | NAME VALUE |
 | pause, resume | {} | none |
@@ -60,12 +62,15 @@ Interaction names `hover`, `move`, `click`, `hold` and `release` take JSON boole
 
 `get-state` returns one consistent snapshot from the context-owning thread. It includes:
 
-- `scene` and `scenes` with ID, name, description and declared interaction profile.
+- `scene` and `scenes` with ID, name, description, declared interaction profile, optional simulation kind and optional resolved local thumbnail path.
+- `sceneRevision` as an opaque revision string for scoped mutations.
 - `parameters` in manifest order with ID, label, description, type, default and current value, plus bounds and step for numbers.
 - `foreground`, `background`, `font` (path, requested size, actual cell width and height), `framebuffer` and `grid`.
 - `fps`, `speed`, `paused`, `interaction` (effective profile, trigger flags, numeric settings), and `capabilities`.
 
-ASCII Studio can build library entries and typed controls from those fields. It can issue a mutation and request a fresh snapshot to reflect validated state. The current protocol uses request/response and has no subscriptions. Live font replacement is reserved for a future transactional change covering the CPU atlas, GPU glyph texture, density mapping and geometry. Source-tree defaults for the packages and shared shaders are still compiled into the development build. An installation layout and XDG resource search order remain future work.
+ASCII Studio builds library entries and typed controls from these fields. Interaction `definitions` supplies ID, label, type, default, bounds and step beside the existing `settings` map. The Qt client sends the expected scene ID and revision with parameter edits and resets. The revision changes on switches and successful reloads. The engine rejects stale edits with `stale_scene`. Refresh requests a fresh snapshot after outside changes. The protocol uses request/response without subscriptions.
+
+Font replacement stages a CPU atlas, glyph renderer and any dependent grid texture/FBO, then commits the geometry and density table. It preserves the scene program, active time and simulation. Failures return `invalid_args` or `font_failed` and leave the previous font active. Font preparation can delay the rendering thread. The Studio batches repeated spin-box changes before requesting a new atlas. Source-tree defaults for the packages and shared shaders are still compiled into the development build. An installation layout and XDG resource search order remain future work.
 
 ## Scheduling and limits
 

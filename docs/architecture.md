@@ -72,6 +72,12 @@ RuntimeControl owns the scene catalog, current display settings and pointer conf
 
 The development scene and shared shader roots still point into the source tree. Future installation should place bundled resources at a stable data path and provide XDG discovery for user scene libraries while preserving explicit overrides.
 
+## ASCII Studio and font replacement
+
+The optional Studio target uses Qt Widgets for controls and QLocalSocket for asynchronous IPC. The engine owns the only renderer and has no Qt dependency. Studio keeps one request in flight, coalesces unsent edits, refreshes after mutations, and reconnects on transport loss. The parameter panel comes from scene metadata. Scene-scoped mutations carry the active ID and revision, so late requests cannot write a parameter on a different scene. Idle connected Studio sends no requests.
+
+Runtime font replacement creates and validates a candidate atlas and glyph renderer. When grid dimensions change, it stages a texture and complete framebuffer before swapping them into service. It then updates the scene program's cell and glyph-density uniforms and the window's grid geometry. The SDL window, context, scene program and simulation survive. Atlas preparation runs on the context thread, so expensive user-triggered changes can interrupt frame scheduling.
+
 ## Preview scheduling
 
 The animated loop uses a monotonic clock and absolute deadlines. It renders one due frame, advances the deadline by whole periods past its start time, and subtracts time spent drawing and swapping from the wait. Missed periods produce no catch-up batch. SDL waits for an event or the deadline rounded up to milliseconds. It handles at most 64 events before checking the clock again. Swap interval 1 remains requested. A blocking swap, the refresh rate, or compositor scheduling can reduce the achieved rate.

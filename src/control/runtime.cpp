@@ -12,20 +12,6 @@ namespace ascii_engine {
 namespace {
 using ipc::object;
 constexpr std::array triggers{"hover", "move", "click", "hold", "release"};
-struct EffectValue {
-    const char* key;
-    float InteractionConfig::* member;
-};
-constexpr EffectValue effects[]{{"mouse-radius", &InteractionConfig::radius},
-                                {"mouse-strength", &InteractionConfig::strength},
-                                {"ripple-speed", &InteractionConfig::speed},
-                                {"ripple-strength", &InteractionConfig::amplitude},
-                                {"ripple-wavelength", &InteractionConfig::wavelength},
-                                {"ripple-width", &InteractionConfig::width},
-                                {"ripple-damping", &InteractionConfig::damping},
-                                {"motion-distance", &InteractionConfig::distance},
-                                {"motion-interval", &InteractionConfig::moveInterval},
-                                {"hold-interval", &InteractionConfig::holdInterval}};
 struct ControlError : std::runtime_error {
     const char* code;
     ControlError(const char* kind, const char* message) : std::runtime_error(message), code(kind) {}
@@ -62,7 +48,8 @@ Json::Value metadata(const Package& scene)
                    {"name", scene.name},
                    {"description", scene.description},
                    {"interaction", profileName(scene.interaction)},
-                   {"simulation", scene.agents ? Json::Value("swarm-v1") : Json::Value{}}});
+                   {"simulation", scene.agents ? Json::Value("swarm-v1") : Json::Value{}},
+                   {"preview", scene.preview ? Json::Value(scene.preview->string()) : Json::Value{}}});
 }
 Json::Value jsonValue(Value value)
 {
@@ -91,11 +78,47 @@ void RuntimeControl::initialize(const GlyphAtlas& atlas)
     const auto found = catalog.find(id);
     if (found == catalog.end())
         throw ControlError("not_found", "Initial scene unavailable");
-    if (!scene.initialize(atlas, settings_.scale, found->second))
+    renderer_ = std::make_unique<AsciiGridRenderer>();
+    if (!renderer_->initialize(atlas) || !scene.initialize(atlas, settings_.scale, found->second))
         throw ControlError("scene_failed", "Could not initialize scene");
     interaction.switchPreset(override_.value_or(scene.active().interaction));
     cellWidth = atlas.cellWidth;
     cellHeight = atlas.cellHeight;
+}
+
+void RuntimeControl::replaceFont(std::string path, int pixels)
+{
+    require(pixels >= minFontPixels && pixels <= maxFontPixels, "Font size must be in [1, 256]");
+    require(!path.empty() && path.find('\0') == std::string::npos && fs::path(path).is_absolute(),
+            "Font path must be absolute");
+    if (path == font && pixels == fontSize)
+        return;
+
+    std::unique_ptr<AsciiGridRenderer> candidate;
+    GlyphAtlas atlas;
+    try {
+        if (!fs::is_regular_file(path))
+            throw ControlError("font_failed", "Font path does not name a regular file");
+        atlas = generateGlyphAtlas(path, pixels);
+        candidate = std::make_unique<AsciiGridRenderer>();
+        if (!candidate->initialize(atlas))
+            throw ControlError("font_failed", "Could not prepare the glyph renderer");
+    } catch (const ControlError&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw ControlError("font_failed", error.what());
+    }
+    const auto nextGrid = completeCells(width, height, atlas.cellWidth, atlas.cellHeight);
+    if (!scene.replaceAtlas(atlas, nextGrid))
+        throw ControlError("font_failed", "Could not prepare the dependent scene grid");
+
+    renderer_ = std::move(candidate);
+    font = std::move(path);
+    fontSize = pixels;
+    cellWidth = atlas.cellWidth;
+    cellHeight = atlas.cellHeight;
+    grid = nextGrid;
+    fontChanged = dirty = true;
 }
 
 void RuntimeControl::activate(const Package& target, bool reload, std::optional<Preset> profile)
@@ -104,6 +127,7 @@ void RuntimeControl::activate(const Package& target, bool reload, std::optional<
     if (!scene.activate(target, reload))
         throw ControlError("scene_failed",
                            "Scene preparation failed. Previous scene retained; see engine diagnostics");
+    ++sceneRevision_;
     selected_ = 0;
     override_ = profile;
     const auto desired = profile.value_or(scene.active().interaction);
@@ -194,9 +218,10 @@ void RuntimeControl::setInteraction(std::string_view name, const Json::Value& va
         require(value.isBool(), "Expected a boolean trigger argument");
         interaction.config.enabled[it - triggers.begin()] = value.asBool();
     } else {
-        require(std::ranges::find(effects, name, &EffectValue::key) != std::end(effects),
-                "Unknown interaction setting");
         const std::string key = "--" + std::string(name);
+        const auto options = interactionOptions();
+        require(std::ranges::find(options, key, &InteractionOption::key) != options.end(),
+                "Unknown interaction setting");
         require(setInteractionOption(interaction.config, key, std::format("{}", number(value))),
                 "Interaction setting outside supported range");
     }
@@ -231,11 +256,22 @@ Json::Value RuntimeControl::interactionState() const
     Json::Value enabled(Json::objectValue), settings(Json::objectValue);
     for (size_t i = 0; i < triggers.size(); ++i)
         enabled[triggers[i]] = interaction.config.enabled[i];
-    for (const auto& field : effects)
-        settings[field.key] = interaction.config.*field.member;
+    Json::Value definitions(Json::arrayValue);
+    for (const auto& field : interactionOptions()) {
+        const std::string id(field.key.substr(2));
+        settings[id] = interaction.config.*field.field;
+        definitions.append(object({{"id", id},
+                                   {"label", std::string(field.label)},
+                                   {"type", "float"},
+                                   {"default", InteractionConfig{}.*field.field},
+                                   {"min", field.low},
+                                   {"max", field.high},
+                                   {"step", field.step}}));
+    }
     return object({{"preset", profileName(interaction.config.preset)},
                    {"triggers", enabled},
-                   {"settings", settings}});
+                   {"settings", settings},
+                   {"definitions", definitions}});
 }
 Json::Value RuntimeControl::sceneList() const
 {
@@ -261,6 +297,15 @@ Json::Value RuntimeControl::request(const Json::Value& request)
         require(args.size() == fields.size(), "Unexpected or missing arguments");
         for (const char* key : fields)
             require(args.isMember(key), "Missing argument");
+    };
+    auto expectSceneEdit = [&](std::initializer_list<const char*> fields) {
+        require(args.size() == fields.size() + args.isMember("scene") + args.isMember("revision"),
+                "Unexpected or missing arguments");
+        for (const char* key : fields)
+            require(args.isMember(key), "Missing argument");
+        if ((args.isMember("scene") && string(args["scene"]) != scene.active().id) ||
+            (args.isMember("revision") && string(args["revision"]) != std::to_string(sceneRevision_)))
+            throw ControlError("stale_scene", "The scene changed before the edit. Refresh and try again");
     };
     try {
         if (command == "ping") {
@@ -291,6 +336,7 @@ Json::Value RuntimeControl::request(const Json::Value& request)
             expect({});
             return result(object({{"scene", metadata(scene.active())},
                                   {"scenes", sceneList()},
+                                  {"sceneRevision", std::to_string(sceneRevision_)},
                                   {"parameters", parameters()},
                                   {"interaction", interactionState()},
                                   {"fps", fps},
@@ -307,7 +353,8 @@ Json::Value RuntimeControl::request(const Json::Value& request)
                                   {"capabilities", object({{"sceneSwitch", true},
                                                            {"shaderReload", true},
                                                            {"liveParameters", true},
-                                                           {"runtimeFontSize", false},
+                                                           {"runtimeFontSize", true},
+                                                           {"runtimeFontFile", true},
                                                            {"interactionSettings", true}})}}));
         }
         if (command == "set-scene") {
@@ -321,10 +368,10 @@ Json::Value RuntimeControl::request(const Json::Value& request)
             expect({});
             reload();
         } else if (command == "reset-parameters") {
-            expect({});
+            expectSceneEdit({});
             resetParameters();
         } else if (command == "set-parameter") {
-            expect({"id", "value"});
+            expectSceneEdit({"id", "value"});
             const auto key = string(args["id"]);
             const auto& params = scene.active().parameters;
             const auto it = std::ranges::find(params, key, &Parameter::id);
@@ -358,6 +405,14 @@ Json::Value RuntimeControl::request(const Json::Value& request)
             require(v >= 0.01 && v <= 8, "Expected speed in [0.01, 8]");
             phaseOffset_ += sampleSeconds * (speed - v);
             speed = v;
+        } else if (command == "set-font-size") {
+            expect({"value"});
+            const auto& value = args["value"];
+            require(value.type() == Json::intValue && value.isInt(), "Expected an integer font size");
+            replaceFont(fs::absolute(font).string(), value.asInt());
+        } else if (command == "set-font") {
+            expect({"value"});
+            replaceFont(string(args["value"]), fontSize);
         } else if (command == "set-foreground" || command == "set-background") {
             expect({"value"});
             const auto color = parseRgbColor(string(args["value"]));

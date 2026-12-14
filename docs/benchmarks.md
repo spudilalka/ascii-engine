@@ -129,3 +129,16 @@ The probe counted successful swaps and timed host elapsed duration from scene fr
 The test observed two draws per submitted frame and no steady-state texture allocation, texture upload or FBO creation. Up to 768 bytes of pose and style uniforms are sent per active frame. The 60 FPS cases with 16 agents or with waves had higher host frame times while GPU means remained close to the baseline. The host interval includes driver calls and swap elapsed time, so it cannot identify the cause of those spikes. The six-second samples show available headroom for this workload and GPU, with no worst-case guarantee for other shaders or drivers.
 
 On a separate Koi run the paused preview sent zero frames for 2.6003 s, used 0.439 ms of process CPU and resumed at the same recorded animation phase with four active impulses. A synthetic click during pause was discarded. GPU readback verifies frozen fish poses. The separate visual captures read only the application's framebuffer.
+
+## ASCII Studio idle connection (TASK-010)
+
+Release on NVIDIA GeForce GTX 1660 SUPER, native Wayland, Flow scene, target 30 FPS, 850 × 700 framebuffer and Liberation Mono Bold at 18 px. Four 5-second windows compare the same engine process with Studio closed and connected. A test-only preload library counted successful SDL swaps and IPC wake events. Process CPU time came from /proc with a 10 ms tick. Each Studio connection sent one initial state request before sampling.
+
+| Engine | Studio | Successful swaps | IPC wakes | Engine CPU (% of one core) |
+| --- | --- | ---: | ---: | ---: |
+| Playing | Closed | 150 | 0 | 0.6 |
+| Playing | Connected and idle | 150 | 0 | 0.6 |
+| Paused | Closed | 0 | 0 | 0.0 |
+| Paused | Connected and idle | 0 | 0 | 0.0 |
+
+At this sampling resolution the connected idle Studio produced no engine wakeups and no measured CPU difference. The paused intervals recorded no additional CPU ticks. These are short idle measurements. Font rebuild latency and GPU execution time were outside this comparison.

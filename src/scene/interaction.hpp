@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace ascii_engine
@@ -69,6 +70,12 @@ struct Interaction {
     void expire(double now);
     void emit(Wave kind, float gain, double now);
 };
+struct InteractionOption {
+    std::string_view key, label;
+    float InteractionConfig::*field;
+    float low, high, step;
+};
+std::span<const InteractionOption> interactionOptions();
 bool setInteractionOption(InteractionConfig &, std::string_view key, std::string_view value);
 bool isInteractionOption(std::string_view key);
 } // namespace ascii_engine

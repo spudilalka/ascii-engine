@@ -40,6 +40,22 @@ Move the cursor to leave ripples and steer nearby fish away. Left-click to feed 
 
 Use a second terminal for the client commands. Change the instance with `--ctl --instance NAME`. The client prints JSON and can run without a display session. See the [IPC protocol and command reference](docs/ipc-protocol.md).
 
+## ASCII Studio
+
+Build the optional Qt 6 Widgets and Network client with `-DASCII_ENGINE_BUILD_STUDIO=ON`.
+When building tests for Studio, Qt 6 Test is also required. This option defaults to OFF.
+The engine target keeps its existing dependencies.
+
+```sh
+cmake --preset release -DASCII_ENGINE_BUILD_STUDIO=ON
+cmake --build --preset release -j6
+./build/release/ascii-engine --scene-preview --scene flow --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
+```
+
+In a second terminal run `./build/release/ascii-studio --instance default`. The Studio connects to the existing preview. Select a scene in the library to switch immediately. Use the Rendering tab for font, color and playback controls, Scene parameters for package-defined controls, and Interaction for trigger and effect settings. The font field completes absolute paths. Confirm a file with Apply or Enter. The preview continues running after closing Studio.
+
+Use Refresh to pick up settings changed by keyboard or CLI. Studio reconnects after a transport interruption and refreshes after its own mutations. Shader editing and the live output stay in external files and the engine preview. See the [IPC protocol](docs/ipc-protocol.md).
+
 ## Planned features
 
 - Additional procedural GLSL scenes, ASCII image conversion, and animated scene transitions.

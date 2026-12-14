@@ -17,7 +17,7 @@ bool FlowScene::initialize(const GlyphAtlas& atlas, float scale, const Package& 
     // Conservative accounting: charge a full vector for each lookup entry and scalar uniform.
     GLint vectors{};
     glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &vectors);
-    if (vectors < densityLevels + maxWaves + 9) {
+    if (vectors < densityLevels + maxWaves + 10) {
         std::cerr << "Insufficient fragment uniform capacity: " << vectors << '\n';
         return false;
     }
@@ -32,6 +32,7 @@ bool FlowScene::initialize(const GlyphAtlas& atlas, float scale, const Package& 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     lookup_ = makeDensityLookup(atlas);
+    lowDensityRamp_ = makeLowDensityRamp(atlas, lookup_);
     cellWidth_ = atlas.cellWidth;
     cellHeight_ = atlas.cellHeight;
     scale_ = scale;
@@ -58,7 +59,7 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
         if (candidate.agents) {
             GLint vectors{};
             glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &vectors);
-            const auto required = densityLevels + maxWaves + 11 + 2 * maxAgents +
+            const auto required = densityLevels + maxWaves + 12 + 2 * maxAgents +
                                   static_cast<int>(candidate.parameters.size());
             if (vectors < required)
                 throw std::runtime_error("Insufficient fragment uniforms for agents");
@@ -78,6 +79,8 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
         }
         next->bind();
         glUniform1uiv(next->uniform("lookup[0]"), densityLevels, lookup_.data());
+        const auto lowDensityRamp = next->uniform("lowDensityRamp");
+        glUniform4fv(lowDensityRamp, 1, lowDensityRamp_.data());
         glUniform2f(next->uniform("cellPixels"), cellWidth_, cellHeight_);
         glUniform1f(next->uniform("scale"), scale_ * candidate.defaultScale);
         const auto dimensions = next->uniform("gridSize");
@@ -97,6 +100,9 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
         if (!checkGlError("Validating candidate uniforms") || !next->validate(candidate.id))
             return false;
         phase_ = next->uniform("t");
+        lookupLocation_ = next->uniform("lookup[0]");
+        lowDensityRampLocation_ = lowDensityRamp;
+        cellPixels_ = next->uniform("cellPixels");
         activeTime_ = next->uniform("activeTime");
         dimensions_ = dimensions;
         cursor_ = next->uniform("cursor");
@@ -174,6 +180,68 @@ void FlowScene::resetParameters()
 {
     for (size_t i = 0; i < values_.size(); ++i)
         setParameter(i, active_.parameters[i].initial);
+}
+
+bool FlowScene::replaceAtlas(const GlyphAtlas& atlas, GridSize grid)
+{
+    if (!gridByteCount(grid) || grid.columns > maxSize_ || grid.rows > maxSize_)
+        return false;
+    GLuint candidateTexture{}, candidateFbo{};
+    auto release = [&] {
+        glDeleteTextures(1, &candidateTexture);
+        glDeleteFramebuffers(1, &candidateFbo);
+    };
+    if (grid != GridSize{} && grid != allocated_) {
+        glGenTextures(1, &candidateTexture);
+        glGenFramebuffers(1, &candidateFbo);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, candidateTexture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, grid.columns, grid.rows, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, candidateFbo);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, candidateTexture, 0);
+        const auto status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        if (!checkGlError("Preparing font grid") || !candidateTexture || !candidateFbo ||
+            status != GL_FRAMEBUFFER_COMPLETE) {
+            release();
+            return false;
+        }
+    }
+
+    const auto nextLookup = makeDensityLookup(atlas);
+    const auto nextRamp = makeLowDensityRamp(atlas, nextLookup);
+    program_->bind();
+    auto install = [&](const DensityLookup& lookup, const LowDensityRamp& ramp, int width, int height,
+                       GridSize size) {
+        glUniform1uiv(lookupLocation_, densityLevels, lookup.data());
+        glUniform4fv(lowDensityRampLocation_, 1, ramp.data());
+        glUniform2f(cellPixels_, width, height);
+        glUniform2f(dimensions_, size.columns, size.rows);
+    };
+    const auto dims = candidateTexture ? grid : allocated_;
+    install(nextLookup, nextRamp, atlas.cellWidth, atlas.cellHeight, dims);
+    if (!checkGlError("Preparing font uniforms")) {
+        install(lookup_, lowDensityRamp_, cellWidth_, cellHeight_, allocated_);
+        release();
+        return false;
+    }
+    if (candidateTexture) {
+        std::swap(candidateTexture, texture_);
+        std::swap(candidateFbo, framebuffer_);
+        allocated_ = grid;
+        release();
+    }
+    lookup_ = nextLookup;
+    lowDensityRamp_ = nextRamp;
+    cellWidth_ = atlas.cellWidth;
+    cellHeight_ = atlas.cellHeight;
+    size_ = {};
+    return true;
 }
 
 bool FlowScene::generate(GridSize size, double sceneSeconds, const InteractionFrame& input,

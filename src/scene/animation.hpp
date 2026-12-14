@@ -25,6 +25,9 @@ std::optional<float> parseScale(std::string_view value);
 inline constexpr int densityLevels = 64;
 using DensityLookup = std::array<unsigned int, densityLevels>;
 DensityLookup makeDensityLookup(const GlyphAtlas& atlas);
+// Two faintest distinct visible entries in the lookup, each as (density, lookup coordinate).
+using LowDensityRamp = std::array<float, 4>;
+LowDensityRamp makeLowDensityRamp(const GlyphAtlas& atlas, const DensityLookup& lookup);
 
 class FrameSchedule {
 public:

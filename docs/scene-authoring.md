@@ -55,6 +55,7 @@ Define `float scene(vec2 pixel)`. This is the sole required entry point. The eng
 | count, impulses | int, vec4[16] | Active count and records of center xy, age in unwrapped active seconds, signed attenuated amplitude (negative selects shock) |
 | waveParams | vec3 | Speed in px/s, wavelength and width in px; meaningful when count is positive |
 | lookup | uint[64] | Atlas indices from the engine's coverage-density table |
+| lowDensityRamp | vec4 | First two visible lookup levels, as pairs of measured relative ink coverage and lookup coordinate |
 | param_ID | bool/int/float | One generated uniform for each parameter definition |
 
 Use any subset of the inputs. Unused uniforms may be optimized out. The wrapper owns glyph selection. The vertex and final atlas shaders are supplied by the engine.
@@ -100,6 +101,8 @@ Stateful entry points have four additional uniforms. `agentCount` is the active 
 The Koi Pond package places material, water, silhouettes and wake formulas in its GLSL. The public parameters `fish_size`, `ripple_strength`, `wake_strength` and `water_intensity` affect that shader. The bound parameters affect the CPU model. A Fireflies package could render each pose as a pulsing light and use its phase and variation to modulate brightness. Other steering laws, persistent state fields or simulation dimensions require engine changes.
 
 ## Shared effects and file references
+
+Water and Koi Pond include `shared/effects/low-density.glsl` and call `ditherLowDensity(level)` for the water field. A fixed 4 × 4 grid pattern blends the dimmest glyphs and space over neighboring cells. The thresholds follow measured coverage when the atlas changes. Zero still maps to space, and brighter levels use the ordinary density lookup.
 
 Use `#include "shared/effects/pointer.glsl"` for `displace(pixel, hover)`, `"shared/effects/waves.glsl"` for `waveSum(pixel)` (ripple and shockwave), and `"shared/effects/flow.glsl"` for `flowField(pixel)`. See the shipped Water entry for composition. Local quoted includes resolve relative to their containing file; the reserved shared/ prefix selects the engine shader directory. Each include directive occupies its own line. Other preprocessor directives, including version directives, are rejected. Files expand once, cycles are rejected, nesting is limited to 12, and expanded source is limited to 1 MiB. Each input text file is limited to 256 KiB. Absolute references, parent traversal and symbolic-link references inside these roots are rejected.
 

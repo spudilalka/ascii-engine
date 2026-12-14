@@ -119,27 +119,26 @@ InteractionFrame Interaction::frame(double now)
 }
 namespace
 {
-struct Parameter {
-    std::string_view key;
-    float InteractionConfig::*field;
-    float low, high;
+constexpr InteractionOption parameters[] = {
+    {"--mouse-radius", "Mouse radius (px)", &InteractionConfig::radius, 1, 4000, 5},
+    {"--mouse-strength", "Mouse strength", &InteractionConfig::strength, 0, 4, .05f},
+    {"--ripple-speed", "Ripple speed (px/s)", &InteractionConfig::speed, 1, 2000, 5},
+    {"--ripple-strength", "Ripple strength", &InteractionConfig::amplitude, 0, 4, .05f},
+    {"--ripple-wavelength", "Ripple wavelength (px)", &InteractionConfig::wavelength, 4, 1000, 2},
+    {"--ripple-width", "Ripple width (px)", &InteractionConfig::width, 1, 1000, 2},
+    {"--ripple-damping", "Ripple damping", &InteractionConfig::damping, 0, 10, .1f},
+    {"--motion-distance", "Motion distance (px)", &InteractionConfig::distance, 1, 1000, 1},
+    {"--motion-interval", "Motion interval (s)", &InteractionConfig::moveInterval, .01f, 10, .005f},
+    {"--hold-interval", "Hold interval (s)", &InteractionConfig::holdInterval, .01f, 10, .01f},
 };
-constexpr Parameter parameters[] = {{"--mouse-radius", &InteractionConfig::radius, 1, 4000},
-                                    {"--mouse-strength", &InteractionConfig::strength, 0, 4},
-                                    {"--ripple-speed", &InteractionConfig::speed, 1, 2000},
-                                    {"--ripple-strength", &InteractionConfig::amplitude, 0, 4},
-                                    {"--ripple-wavelength", &InteractionConfig::wavelength, 4, 1000},
-                                    {"--ripple-width", &InteractionConfig::width, 1, 1000},
-                                    {"--ripple-damping", &InteractionConfig::damping, 0, 10},
-                                    {"--motion-distance", &InteractionConfig::distance, 1, 1000},
-                                    {"--motion-interval", &InteractionConfig::moveInterval, .01f, 10},
-                                    {"--hold-interval", &InteractionConfig::holdInterval, .01f, 10}};
 constexpr std::array<std::string_view, 5> toggles{"--hover", "--move", "--click", "--hold", "--release"};
 } // namespace
+std::span<const InteractionOption> interactionOptions() { return parameters; }
+
 bool isInteractionOption(std::string_view key)
 {
     return key == "--interaction" || std::ranges::find(toggles, key) != toggles.end() ||
-           std::ranges::find(parameters, key, &Parameter::key) != std::end(parameters);
+           std::ranges::find(parameters, key, &InteractionOption::key) != std::end(parameters);
 }
 bool setInteractionOption(InteractionConfig &c, std::string_view key, std::string_view value)
 {
@@ -161,7 +160,7 @@ bool setInteractionOption(InteractionConfig &c, std::string_view key, std::strin
         c.enabled[toggle - toggles.begin()] = value == "on";
         return true;
     }
-    auto p = std::ranges::find(parameters, key, &Parameter::key);
+    auto p = std::ranges::find(parameters, key, &InteractionOption::key);
     if (p == std::end(parameters))
         return false;
     float x{};

@@ -157,17 +157,12 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
 {
     using Clock = FrameSchedule::Clock;
     using namespace std::chrono;
-    const int cellWidth = atlas.cellWidth;
-    const int cellHeight = atlas.cellHeight;
-    AsciiGridRenderer renderer;
     FlowScene scene;
     const auto& settings = *options.scene;
     RuntimeControl runtime(scene, settings, options.sceneColors);
-    if (!renderer.initialize(atlas))
-        return EXIT_FAILURE;
     runtime.initialize(atlas);
     atlas = {};
-    runtime.font = options.fontPath;
+    runtime.font = fs::absolute(options.fontPath).string();
     runtime.fontSize = options.fontPixels;
     auto& interaction = runtime.interaction;
     std::unique_ptr<ipc::Server> server;
@@ -200,6 +195,8 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
     bool reported = false;
     while (true) {
         if (state.geometryChanged) {
+            const int cellWidth = runtime.cellWidth;
+            const int cellHeight = runtime.cellHeight;
             if (!SDL_GetWindowSizeInPixels(window, &state.width, &state.height)) {
                 std::cerr << "Querying scene drawable size: " << SDL_GetError() << '\n';
                 return EXIT_FAILURE;
@@ -266,7 +263,7 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                 return EXIT_FAILURE;
             }
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            renderer.draw(state.width, state.height, runtime.colors, scene.grid());
+            runtime.glyphRenderer().draw(state.width, state.height, runtime.colors, scene.grid());
             if (!checkGlError("Drawing animated glyphs") || !SDL_GL_SwapWindow(window)) {
                 std::cerr << "Scene presentation failed: " << SDL_GetError() << '\n';
                 return EXIT_FAILURE;
@@ -325,6 +322,10 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                 lastPresented = interaction;
                 state.refreshPointer = true;
                 runtime.resetInput = false;
+            }
+            if (runtime.fontChanged) {
+                state.geometryChanged = true;
+                runtime.fontChanged = false;
             }
             if (runtime.dirty) {
                 state.redraw = gridDirty = true;

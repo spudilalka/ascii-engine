@@ -268,6 +268,7 @@ std::string shaderSource(const Package& p, std::vector<fs::path>* sourceFiles)
     e.out << "#version 300 es\nprecision highp float;\nprecision highp int;\n"
              "uniform vec2 cellPixels,gridSize; uniform float scale,t,activeTime;\n"
              "uniform vec4 cursor,impulses[16]; uniform vec3 waveParams; uniform int count;\n"
+             "uniform vec4 lowDensityRamp;\n"
              "uniform uint lookup[64]; layout(location=0) out highp uint glyph;\n";
     for (const auto& def : p.parameters) {
         constexpr const char* types[] = {"bool", "int", "float"};

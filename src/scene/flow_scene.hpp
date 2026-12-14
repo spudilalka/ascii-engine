@@ -15,6 +15,7 @@ public:
     FlowScene& operator=(const FlowScene&) = delete;
 
     bool initialize(const GlyphAtlas& atlas, float scale, const Package& package);
+    bool replaceAtlas(const GlyphAtlas& atlas, GridSize grid);
     bool activate(const Package& package, bool preserveValues);
     const Package& active() const { return active_; }
     Value parameter(size_t index) const { return values_.at(index).value; }
@@ -40,13 +41,14 @@ private:
     GLint agentCount_{}, agentView_{}, agentPose_{}, agentStyle_{};
     void configureAgents();
     DensityLookup lookup_{};
+    LowDensityRamp lowDensityRamp_{};
     int cellWidth_{}, cellHeight_{};
     float scale_{};
     GLint activeTime_{};
     GLuint texture_{};
     GLuint framebuffer_{};
     GLint maxSize_{};
-    GLint phase_{};
+    GLint phase_{}, lookupLocation_{}, cellPixels_{}, lowDensityRampLocation_{};
     GLint cursor_{}, waveParams_{}, count_{}, impulses_{};
     GLint dimensions_{};
     GridSize allocated_{};

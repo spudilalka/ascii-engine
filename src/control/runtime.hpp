@@ -8,6 +8,8 @@ class RuntimeControl {
 public:
     RuntimeControl(FlowScene& scene, const AnimationSettings& settings, GridColors colors);
     void initialize(const GlyphAtlas& atlas);
+    const AsciiGridRenderer& glyphRenderer() const { return *renderer_; }
+    bool fontChanged{};
 
     FlowScene& scene;
     const fs::path root;
@@ -42,6 +44,9 @@ private:
     Json::Value parameters() const;
     Json::Value interactionState() const;
     Json::Value sceneList() const;
+    void replaceFont(std::string path, int pixels);
+    std::unique_ptr<AsciiGridRenderer> renderer_;
+    std::uint64_t sceneRevision_{1};
     double phaseOffset_{};
     size_t selected_{};
     const AnimationSettings& settings_;

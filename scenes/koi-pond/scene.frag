@@ -1,5 +1,6 @@
 #include "shared/effects/flow.glsl"
 #include "shared/effects/waves.glsl"
+#include "shared/effects/low-density.glsl"
 #include "fish.glsl"
 
 float scene(vec2 pixel) {
@@ -23,5 +24,5 @@ float scene(vec2 pixel) {
         if (p.x > -1.75 && p.x < 1.05 && abs(p.y)<0.88)
             fish = max(fish,koi(p,agentStyle[i]));
     }
-    return max(fish,water+param_wake_strength*wakes/(1.0+wakes));
+    return max(fish,ditherLowDensity(water+param_wake_strength*wakes/(1.0+wakes)));
 }

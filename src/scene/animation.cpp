@@ -40,6 +40,25 @@ DensityLookup makeDensityLookup(const GlyphAtlas& atlas)
     return result;
 }
 
+LowDensityRamp makeLowDensityRamp(const GlyphAtlas& atlas, const DensityLookup& lookup)
+{
+    LowDensityRamp ramp{};
+    const double peak = atlas.glyphs[lookup.back()].density;
+    if (peak <= 0.0)
+        return ramp;
+    unsigned previous = 0;
+    std::size_t entry = 0;
+    for (std::size_t bin = 1; bin < lookup.size() && entry < ramp.size(); ++bin) {
+        const unsigned glyph = lookup[bin];
+        if (glyph == previous)
+            continue;
+        ramp[entry++] = static_cast<float>(atlas.glyphs[glyph].density / peak);
+        ramp[entry++] = static_cast<float>(bin) / (densityLevels - 1);
+        previous = glyph;
+    }
+    return ramp;
+}
+
 FrameSchedule::FrameSchedule(int fps, Instant start) : deadline_(start), resumed_(start)
 {
     setFps(fps, start);
