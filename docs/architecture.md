@@ -10,11 +10,15 @@ The preview requests double-buffered OpenGL ES 3.0 with no depth, stencil, or mu
 
 ## Native wallpaper backend
 
-`src/wayland_wallpaper.cpp` binds named `wl_output` globals at version 4, the compositor, and layer-shell up to the version of the vendored protocol. It requests the background layer on the selected output with namespace `ascii-engine`, four anchors, a zero requested size, exclusive zone −1, keyboard interactivity disabled, and an empty input region. It commits without a buffer, acknowledges the compositor's configure, and opens a GLES 3 context through wayland-egl only after configure. It applies the integer buffer scale and submits the first frame at logical size × scale.
+`src/wayland_wallpaper.cpp` binds named `wl_output` globals at version 4, the compositor, and layer-shell up to the version of the vendored protocol. Each selected output gets a background layer with namespace `ascii-engine`, four anchors, a zero requested size, exclusive zone −1, keyboard interactivity disabled, and an empty input region. A layer commits without a buffer and acknowledges its own configure. Once its logical dimensions are valid, the backend creates a wayland-egl window and EGL surface at logical size × integer scale.
 
-A pending frame callback and the shared FPS deadline gate submissions. The main thread polls the Wayland connection, a signal descriptor, and the IPC event descriptor. It uses `wl_display_prepare_read`, flushes outgoing requests, then reads or cancels the prepared read and dispatches queued events. It waits indefinitely when paused without a dirty frame or when awaiting a compositor callback. IPC mutations still run while that callback is pending. Signal delivery through `signalfd` stops the loop on SIGINT or SIGTERM. Layer closure or removal of the selected output stops playback. Connection failure returns an error.
+One render thread owns the EGL display and GLES context. The context renders to each ready EGL surface in turn and can stay current without a window when every selected output is absent. Each output owns a `ScenePlayer`, a grid texture and FBO, an independent agent simulation, a callback and a frame deadline. The scene program, parameter uniforms, glyph renderer and atlas are shared. The scene pass updates output-dependent uniforms before each draw. Each agent simulation advances only when its own grid is generated.
 
-The IPC server stops before the shared renderer releases GL objects. The backend then releases the EGL surface and context, the wayland-egl window, the frame callback and native surface objects, and the Wayland connection. The process owns one wallpaper surface and one output selection. It binds no seats, so pointer state remains empty and interaction settings stay available over IPC for compatible clients. Ambient scene animation still uses the shared clock.
+A pending frame callback gates only its surface. The main thread renders at most one due frame per output in each pass, then sleeps until the earliest eligible deadline or an event on the Wayland, signal or IPC descriptor. The thread uses `wl_display_prepare_read`, flushes outgoing requests, then reads or cancels the prepared read and dispatches events. The driver can still block inside EGL calls on the shared thread. See the [measurements](benchmarks.md) for observed swap times.
+
+The backend destroys views when their globals are removed or the compositor closes their layers. Zero or overflowing configured dimensions suspend that view until a valid configure or scale arrives. The registry drives reconnection under the same name in explicit mode and attachment to any newly advertised named output in all-outputs mode. A layer that is closed while the connector remains present drops out until the connector is advertised again.
+
+SIGINT and SIGTERM stop the loop through `signalfd`. The IPC server stops before the GLES resources are released. Output destruction detaches the EGL surface if it is current, releases its EGL and Wayland window resources and drops the frame callback and layer. The shared context retains the scene and global controls while there are zero drawables. The Wayland connection outlives the native EGL objects. Wallpaper surfaces bind no seats, so pointer effects are suspended in this mode.
 
 ## Glyph atlas
 
@@ -84,7 +88,7 @@ The development scene and shared shader roots still point into the source tree. 
 
 The optional Studio target uses Qt Widgets for controls and QLocalSocket for asynchronous IPC. The engine owns the only renderer and has no Qt dependency. Studio keeps one request in flight, coalesces unsent edits, refreshes after mutations, and reconnects on transport loss. The parameter panel comes from scene metadata. Scene-scoped mutations carry the active ID and revision, so late requests cannot write a parameter on a different scene. Idle connected Studio sends no requests.
 
-Runtime font replacement creates and validates a candidate atlas and glyph renderer. When grid dimensions change, it stages a texture and complete framebuffer before swapping them into service. It then updates the scene program's cell and glyph-density uniforms and the surface's grid geometry. The platform surface, context, scene program and simulation survive. Atlas preparation runs on the context thread, so expensive user-triggered changes can interrupt frame scheduling.
+Runtime font replacement creates and validates a candidate atlas and glyph renderer. When grid dimensions change, it stages a texture and complete framebuffer before swapping them into service. Wallpaper mode stages grid storage for all drawable outputs before changing any shared font uniforms, then installs the atlas and updates every player's grid geometry. The platform surface, context, scene program and simulation survive. Atlas preparation runs on the context thread, so expensive user-triggered changes can interrupt frame scheduling.
 
 ## Scene scheduling
 
@@ -94,7 +98,7 @@ Pausing freezes the last submitted time. An expose can draw the cached grid; a c
 
 ## Rendering and platform responsibilities
 
-`ScenePlayer` owns the shared runtime, scene, frame schedule, and redraw state. Both backends drive the same scene pass and glyph pass and notify the player after successful presentation. Wayland objects, SDL events, drawable geometry, and buffer presentation belong to the platform backend.
+`ScenePlayer` owns one drawable's schedule and redraw state and drives the common scene and glyph passes through `RuntimeControl` and a scene target. Both backends notify their player after each successful buffer submission. Wayland objects, SDL events, drawable geometry, and buffer presentation belong to the platform backend.
 
 Possible scene inputs include elapsed time, pointer coordinates, audio spectrum, a palette, and user-defined parameters. The platform and audio sources should provide these inputs without making scene evaluation depend on Wayland or PipeWire. Test pointer delivery on wallpaper surfaces before relying on it for desktop-wide effects.
 

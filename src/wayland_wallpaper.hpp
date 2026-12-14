@@ -1,9 +1,11 @@
 #pragma once
 
 #include "preview.hpp"
-#include <string_view>
+
+#include <span>
+#include <string>
 
 namespace ascii_engine {
 int listWaylandOutputs();
-int runWallpaper(const PreviewOptions& options, std::string_view output);
-}
+int runWallpaper(const PreviewOptions& options, std::span<const std::string> outputs);
+} // namespace ascii_engine

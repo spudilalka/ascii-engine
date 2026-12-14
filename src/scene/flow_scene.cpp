@@ -6,10 +6,29 @@
 #include <iostream>
 
 namespace ascii_engine {
-FlowScene::~FlowScene()
+struct FlowScene::GridStorage {
+    explicit GridStorage(GridSize dimensions) : size(dimensions) {}
+    ~GridStorage()
+    {
+        glDeleteFramebuffers(1, &framebuffer);
+        glDeleteTextures(1, &texture);
+    }
+    GridSize size;
+    GLuint framebuffer{}, texture{};
+};
+
+FlowScene::Target::Target() = default;
+FlowScene::Target::~Target() = default;
+
+GridTextureView FlowScene::Target::grid() const
 {
-    glDeleteFramebuffers(1, &framebuffer_);
-    glDeleteTextures(1, &texture_);
+    return {storage_ ? storage_->texture : 0, rendered_};
+}
+
+void FlowScene::Target::discardAgentInput()
+{
+    if (agents_)
+        agents_->discardPending();
 }
 
 bool FlowScene::initialize(const GlyphAtlas& atlas, float scale, const Package& package)
@@ -22,22 +41,12 @@ bool FlowScene::initialize(const GlyphAtlas& atlas, float scale, const Package& 
         return false;
     }
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize_);
-    glGenFramebuffers(1, &framebuffer_);
-    glGenTextures(1, &texture_);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, texture_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
     lookup_ = makeDensityLookup(atlas);
     lowDensityRamp_ = makeLowDensityRamp(atlas, lookup_);
     cellWidth_ = atlas.cellWidth;
     cellHeight_ = atlas.cellHeight;
     scale_ = scale;
-    return checkGlError("Initializing scene resources") && framebuffer_ && texture_ &&
-           activate(package, false);
+    return checkGlError("Initializing scene resources") && activate(package, false);
 }
 
 namespace {
@@ -64,11 +73,8 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
             if (vectors < required)
                 throw std::runtime_error("Insufficient fragment uniforms for agents");
         }
-        const bool keepAgents = preserveValues && candidate.id == active_.id && agents_ &&
-                                candidate.agents && candidate.agents->seed == active_.agents->seed;
-        std::unique_ptr<Agents> replacement;
-        if (candidate.agents && !keepAgents)
-            replacement = std::make_unique<Agents>(candidate.agents->seed);
+        const bool keepAgents = preserveValues && candidate.id == active_.id && candidate.agents &&
+                                active_.agents && candidate.agents->seed == active_.agents->seed;
         std::vector<fs::path> files;
         auto source = shaderSource(candidate, &files);
         auto next = std::make_unique<ShaderProgram>();
@@ -84,7 +90,6 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
         glUniform2f(next->uniform("cellPixels"), cellWidth_, cellHeight_);
         glUniform1f(next->uniform("scale"), scale_ * candidate.defaultScale);
         const auto dimensions = next->uniform("gridSize");
-        glUniform2f(dimensions, allocated_.columns, allocated_.rows);
         std::vector<Uniform> uniforms;
         for (const auto& def : candidate.parameters) {
             Value v = def.initial;
@@ -112,7 +117,7 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
         values_ = std::move(uniforms);
         active_ = std::move(candidate);
         if (!keepAgents)
-            agents_ = std::move(replacement);
+            ++simulationRevision_;
         agentCount_ = next->uniform("agentCount");
         agentView_ = next->uniform("agentView");
         agentPose_ = next->uniform("agentPose[0]");
@@ -127,8 +132,10 @@ bool FlowScene::activate(const Package& requested, bool preserveValues)
 }
 void FlowScene::configureAgents()
 {
-    if (!agents_)
+    if (!active_.agents) {
+        defaultTarget_.agents_.reset();
         return;
+    }
     AgentSettings settings;
     for (size_t i = 0; i < agentInputs.size(); ++i) {
         const int param = active_.agents->parameters[i];
@@ -140,20 +147,31 @@ void FlowScene::configureAgents()
                 },
                 agentInputs[i].member);
     }
-    agents_->configure(settings);
+    agentSettings_ = settings;
+    ++agentSettingsRevision_;
+    syncAgents(defaultTarget_);
+}
+
+void FlowScene::syncAgents(Target& target)
+{
+    if (target.simulationRevision_ != simulationRevision_) {
+        target.agents_.reset();
+        target.simulationRevision_ = simulationRevision_;
+    }
+    if (active_.agents && (!target.agents_ || target.agentSettingsRevision_ != agentSettingsRevision_)) {
+        if (!target.agents_)
+            target.agents_.emplace(active_.agents->seed);
+        target.agents_->configure(agentSettings_);
+        target.agentSettingsRevision_ = agentSettingsRevision_;
+    }
 }
 void FlowScene::agentInput(AgentInput kind, Point pixel, GridSize size, double seconds)
 {
-    if (!agents_)
+    if (!defaultTarget_.agents_)
         return;
     const auto view = AgentView::fit(size.columns * cellWidth_, size.rows * cellHeight_);
     if (auto position = view.map(pixel))
-        agents_->enqueue(kind, *position, seconds);
-}
-void FlowScene::discardAgentInput()
-{
-    if (agents_)
-        agents_->discardPending();
+        defaultTarget_.agents_->enqueue(kind, *position, seconds);
 }
 
 bool FlowScene::setParameter(size_t i, Value v)
@@ -182,97 +200,101 @@ void FlowScene::resetParameters()
         setParameter(i, active_.parameters[i].initial);
 }
 
+bool FlowScene::validGridSize(GridSize size) const
+{
+    return gridByteCount(size).has_value() && size.columns <= maxSize_ && size.rows <= maxSize_;
+}
+
+std::unique_ptr<FlowScene::GridStorage> FlowScene::prepareGrid(GridSize size) const
+{
+    auto storage = std::make_unique<GridStorage>(size);
+    glGenTextures(1, &storage->texture);
+    glGenFramebuffers(1, &storage->framebuffer);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, storage->texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, size.columns, size.rows, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE,
+                 nullptr);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, storage->framebuffer);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, storage->texture, 0);
+    const auto status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    if (!checkGlError("Preparing scene grid") || !storage->texture || !storage->framebuffer ||
+        status != GL_FRAMEBUFFER_COMPLETE) {
+        std::cerr << "Scene framebuffer allocation failed; status " << status << '\n';
+        return {};
+    }
+    return storage;
+}
+
 bool FlowScene::replaceAtlas(const GlyphAtlas& atlas, GridSize grid)
 {
-    if (!gridByteCount(grid) || grid.columns > maxSize_ || grid.rows > maxSize_)
-        return false;
-    GLuint candidateTexture{}, candidateFbo{};
-    auto release = [&] {
-        glDeleteTextures(1, &candidateTexture);
-        glDeleteFramebuffers(1, &candidateFbo);
-    };
-    if (grid != GridSize{} && grid != allocated_) {
-        glGenTextures(1, &candidateTexture);
-        glGenFramebuffers(1, &candidateFbo);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, candidateTexture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, grid.columns, grid.rows, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE,
-                     nullptr);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, candidateFbo);
-        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, candidateTexture, 0);
-        const auto status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-        if (!checkGlError("Preparing font grid") || !candidateTexture || !candidateFbo ||
-            status != GL_FRAMEBUFFER_COMPLETE) {
-            release();
+    const AtlasTarget target{defaultTarget_, grid};
+    return replaceAtlasForTargets(atlas, std::span{&target, 1});
+}
+
+bool FlowScene::replaceAtlasForTargets(const GlyphAtlas& atlas, std::span<const AtlasTarget> targets)
+{
+    std::vector<std::unique_ptr<GridStorage>> candidates(targets.size());
+    for (size_t i = 0; i < targets.size(); ++i) {
+        const auto& [target, grid] = targets[i];
+        if (!validGridSize(grid))
             return false;
+        if (grid != GridSize{} && (!target.storage_ || grid != target.storage_->size)) {
+            candidates[i] = prepareGrid(grid);
+            if (!candidates[i])
+                return false;
         }
     }
 
-    const auto nextLookup = makeDensityLookup(atlas);
-    const auto nextRamp = makeLowDensityRamp(atlas, nextLookup);
+    const auto lookup = makeDensityLookup(atlas);
+    const auto ramp = makeLowDensityRamp(atlas, lookup);
     program_->bind();
-    auto install = [&](const DensityLookup& lookup, const LowDensityRamp& ramp, int width, int height,
-                       GridSize size) {
+    auto uploadAtlas = [&](const DensityLookup& lookup, const LowDensityRamp& ramp, int width, int height) {
         glUniform1uiv(lookupLocation_, densityLevels, lookup.data());
         glUniform4fv(lowDensityRampLocation_, 1, ramp.data());
         glUniform2f(cellPixels_, width, height);
-        glUniform2f(dimensions_, size.columns, size.rows);
     };
-    const auto dims = candidateTexture ? grid : allocated_;
-    install(nextLookup, nextRamp, atlas.cellWidth, atlas.cellHeight, dims);
+    uploadAtlas(lookup, ramp, atlas.cellWidth, atlas.cellHeight);
     if (!checkGlError("Preparing font uniforms")) {
-        install(lookup_, lowDensityRamp_, cellWidth_, cellHeight_, allocated_);
-        release();
+        uploadAtlas(lookup_, lowDensityRamp_, cellWidth_, cellHeight_);
         return false;
     }
-    if (candidateTexture) {
-        std::swap(candidateTexture, texture_);
-        std::swap(candidateFbo, framebuffer_);
-        allocated_ = grid;
-        release();
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (candidates[i] || targets[i].grid == GridSize{})
+            targets[i].target.storage_ = std::move(candidates[i]);
+        targets[i].target.rendered_ = {};
     }
-    lookup_ = nextLookup;
-    lowDensityRamp_ = nextRamp;
+    lookup_ = lookup;
+    lowDensityRamp_ = ramp;
     cellWidth_ = atlas.cellWidth;
     cellHeight_ = atlas.cellHeight;
-    size_ = {};
     return true;
 }
 
-bool FlowScene::generate(GridSize size, double sceneSeconds, const InteractionFrame& input,
+bool FlowScene::generate(Target& target, GridSize size, double sceneSeconds, const InteractionFrame& input,
                          const InteractionConfig& config, double activeSeconds)
 {
-    if (!gridByteCount(size) || size.columns > maxSize_ || size.rows > maxSize_ || input.count < 0 ||
-        input.count > maxWaves || !std::isfinite(sceneSeconds) || !std::isfinite(activeSeconds)) {
+    if (!validGridSize(size) || input.count < 0 || input.count > maxWaves ||
+        !std::isfinite(sceneSeconds) || !std::isfinite(activeSeconds)) {
         std::cerr << "Invalid procedural grid size or time.\n";
         return false;
     }
-    size_ = {};
-    if (size == GridSize{}) {
+    target.rendered_ = {};
+    if (size == GridSize{})
         return true;
-    }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_);
-    program_->bind();
-    if (size != allocated_) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, texture_);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, size.columns, size.rows, 0, GL_RED_INTEGER,
-                     GL_UNSIGNED_BYTE, nullptr);
-        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture_, 0);
-        const auto status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
-        if (!checkGlError("Allocating procedural grid") || status != GL_FRAMEBUFFER_COMPLETE) {
-            std::cerr << "Flow framebuffer allocation failed; status " << status << '\n';
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    if (!target.storage_ || size != target.storage_->size) {
+        auto storage = prepareGrid(size);
+        if (!storage)
             return false;
-        }
-        glUniform2f(dimensions_, size.columns, size.rows);
-        allocated_ = size;
+        target.storage_ = std::move(storage);
     }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.storage_->framebuffer);
+    program_->bind();
+    glUniform2f(dimensions_, size.columns, size.rows);
 
     // This program has no samplers. The next pass binds a different draw framebuffer.
     glViewport(0, 0, size.columns, size.rows);
@@ -300,9 +322,10 @@ bool FlowScene::generate(GridSize size, double sceneSeconds, const InteractionFr
         }
         glUniform4fv(impulses_, input.count, packed.data());
     }
-    if (agents_) {
-        agents_->advance(activeSeconds);
-        const auto sample = agents_->frame();
+    syncAgents(target);
+    if (target.agents_) {
+        target.agents_->advance(activeSeconds);
+        const auto sample = target.agents_->frame();
         const auto view = AgentView::fit(size.columns * cellWidth_, size.rows * cellHeight_);
         glUniform3f(agentView_, view.origin.x, view.origin.y, view.pixelsPerUnit);
         glUniform1i(agentCount_, sample.count);
@@ -314,7 +337,7 @@ bool FlowScene::generate(GridSize size, double sceneSeconds, const InteractionFr
     if (!checkGlError("Generating procedural grid")) {
         return false;
     }
-    size_ = size;
+    target.rendered_ = size;
     return true;
 }
 

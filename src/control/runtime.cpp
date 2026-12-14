@@ -59,6 +59,19 @@ std::string hex(RgbColor color)
 {
     return std::format("{:02X}{:02X}{:02X}", color.red, color.green, color.blue);
 }
+Json::Value surface(const RuntimeOutput& output)
+{
+    return object({{"width", output.logicalWidth}, {"height", output.logicalHeight},
+                   {"bufferScale", output.scale > 0 ? Json::Value(output.scale) : Json::Value{}}});
+}
+Json::Value framebuffer(int width, int height)
+{
+    return object({{"width", width}, {"height", height}});
+}
+Json::Value gridSize(GridSize grid)
+{
+    return object({{"columns", grid.columns}, {"rows", grid.rows}});
+}
 } // namespace
 
 RuntimeControl::RuntimeControl(FlowScene& render, const AnimationSettings& settings, GridColors palette)
@@ -86,7 +99,7 @@ void RuntimeControl::initialize(const GlyphAtlas& atlas)
     cellHeight = atlas.cellHeight;
 }
 
-void RuntimeControl::replaceFont(std::string path, int pixels)
+void RuntimeControl::replaceFont(std::string path, int pixels, std::span<const RuntimeOutput> outputs)
 {
     require(pixels >= minFontPixels && pixels <= maxFontPixels, "Font size must be in [1, 256]");
     require(!path.empty() && path.find('\0') == std::string::npos && fs::path(path).is_absolute(),
@@ -109,8 +122,21 @@ void RuntimeControl::replaceFont(std::string path, int pixels)
         throw ControlError("font_failed", error.what());
     }
     const auto nextGrid = completeCells(width, height, atlas.cellWidth, atlas.cellHeight);
-    if (!scene.replaceAtlas(atlas, nextGrid))
-        throw ControlError("font_failed", "Could not prepare the dependent scene grid");
+    bool prepared;
+    if (backend == "sdl-preview") {
+        prepared = scene.replaceAtlas(atlas, nextGrid);
+    } else {
+        std::vector<FlowScene::AtlasTarget> targets;
+        targets.reserve(outputs.size());
+        for (const auto& output : outputs) {
+            if (output.target)
+                targets.push_back({*output.target, completeCells(output.width, output.height,
+                                                                atlas.cellWidth, atlas.cellHeight)});
+        }
+        prepared = scene.replaceAtlasForTargets(atlas, targets);
+    }
+    if (!prepared)
+        throw ControlError("font_failed", "Could not prepare the dependent scene grids");
 
     renderer_ = std::move(candidate);
     font = std::move(path);
@@ -118,7 +144,8 @@ void RuntimeControl::replaceFont(std::string path, int pixels)
     cellWidth = atlas.cellWidth;
     cellHeight = atlas.cellHeight;
     grid = nextGrid;
-    fontChanged = dirty = true;
+    ++fontRevision;
+    ++redrawRevision;
 }
 
 void RuntimeControl::activate(const Package& target, bool reload, std::optional<Preset> profile)
@@ -133,9 +160,9 @@ void RuntimeControl::activate(const Package& target, bool reload, std::optional<
     const auto desired = profile.value_or(scene.active().interaction);
     if (!reload || desired != interaction.config.preset) {
         interaction.switchPreset(desired);
-        resetInput = true;
+        ++inputRevision;
     }
-    dirty = true;
+    ++redrawRevision;
     if (reload)
         std::cout << "Reloaded " << scene.active().id << " in ";
     else
@@ -187,12 +214,12 @@ void RuntimeControl::chooseParameter()
 void RuntimeControl::adjustParameter(int direction)
 {
     scene.adjustParameter(selected_, direction);
-    dirty = true;
+    ++redrawRevision;
 }
 void RuntimeControl::resetParameters()
 {
     scene.resetParameters();
-    dirty = true;
+    ++redrawRevision;
 }
 void RuntimeControl::toggleTrigger(size_t index)
 {
@@ -212,7 +239,7 @@ void RuntimeControl::setInteraction(std::string_view name, const Json::Value& va
         override_ = next.preset;
         if (next.preset != interaction.config.preset) {
             interaction.switchPreset(next.preset);
-            resetInput = true;
+            ++inputRevision;
         }
     } else if (const auto it = std::ranges::find(triggers, name); it != triggers.end()) {
         require(value.isBool(), "Expected a boolean trigger argument");
@@ -225,7 +252,7 @@ void RuntimeControl::setInteraction(std::string_view name, const Json::Value& va
         require(setInteractionOption(interaction.config, key, std::format("{}", number(value))),
                 "Interaction setting outside supported range");
     }
-    dirty = true;
+    ++redrawRevision;
 }
 Json::Value RuntimeControl::parameters() const
 {
@@ -287,7 +314,7 @@ Json::Value RuntimeControl::sceneList() const
     return items;
 }
 
-Json::Value RuntimeControl::request(const Json::Value& request)
+Json::Value RuntimeControl::request(const Json::Value& request, std::span<const RuntimeOutput> outputs)
 {
     const auto& id = request["id"];
     const auto command = request["command"].asString();
@@ -334,6 +361,16 @@ Json::Value RuntimeControl::request(const Json::Value& request)
         }
         if (command == "get-state") {
             expect({});
+            Json::Value outputList(Json::arrayValue);
+            const RuntimeOutput* primary{};
+            for (const auto& output : outputs) {
+                if (!primary && output.connected)
+                    primary = &output;
+                outputList.append(object({{"name", std::string(output.name)}, {"connected", output.connected},
+                                          {"rendering", output.rendering}, {"surface", surface(output)},
+                                          {"framebuffer", framebuffer(output.width, output.height)},
+                                          {"grid", gridSize(output.grid)}}));
+            }
             return result(object({{"scene", metadata(scene.active())},
                                   {"scenes", sceneList()},
                                   {"sceneRevision", std::to_string(sceneRevision_)},
@@ -349,11 +386,12 @@ Json::Value RuntimeControl::request(const Json::Value& request)
                                                    {"cellWidth", cellWidth},
                                                    {"cellHeight", cellHeight}})},
                                   {"backend", backend},
-                                  {"output", output.empty() ? Json::Value{} : Json::Value(output)},
-                                  {"surface", object({{"width", logicalWidth}, {"height", logicalHeight},
-                                                      {"bufferScale", bufferScale > 0 ? Json::Value(bufferScale) : Json::Value{}}})},
-                                  {"framebuffer", object({{"width", width}, {"height", height}})},
-                                  {"grid", object({{"columns", grid.columns}, {"rows", grid.rows}})},
+                                  {"output", primary ? Json::Value(std::string(primary->name)) : Json::Value{}},
+                                  {"outputs", std::move(outputList)},
+                                  {"surface", surface(primary ? *primary : RuntimeOutput{})},
+                                  {"framebuffer", primary ? framebuffer(primary->width, primary->height)
+                                                          : framebuffer(width, height)},
+                                  {"grid", gridSize(primary ? primary->grid : grid)},
                                   {"capabilities", object({{"sceneSwitch", true},
                                                            {"shaderReload", true},
                                                            {"liveParameters", true},
@@ -395,7 +433,7 @@ Json::Value RuntimeControl::request(const Json::Value& request)
                 typed = static_cast<float>(v);
             }
             require(scene.setParameter(it - params.begin(), typed), "Parameter outside supported range");
-            dirty = true;
+            ++redrawRevision;
         } else if (command == "set-fps") {
             expect({"value"});
             const auto& value = args["value"];
@@ -413,16 +451,16 @@ Json::Value RuntimeControl::request(const Json::Value& request)
             expect({"value"});
             const auto& value = args["value"];
             require(value.type() == Json::intValue && value.isInt(), "Expected an integer font size");
-            replaceFont(fs::absolute(font).string(), value.asInt());
+            replaceFont(fs::absolute(font).string(), value.asInt(), outputs);
         } else if (command == "set-font") {
             expect({"value"});
-            replaceFont(string(args["value"]), fontSize);
+            replaceFont(string(args["value"]), fontSize, outputs);
         } else if (command == "set-foreground" || command == "set-background") {
             expect({"value"});
             const auto color = parseRgbColor(string(args["value"]));
             require(color.has_value(), "Expected six hexadecimal RGB digits");
             (command == "set-foreground" ? colors.foreground : colors.background) = *color;
-            dirty = true;
+            ++redrawRevision;
         } else if (command == "set-interaction") {
             expect({"name", "value"});
             setInteraction(string(args["name"]), args["value"]);

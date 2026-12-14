@@ -2,6 +2,7 @@
 #include "render/graphics_context.hpp"
 #include "scene_player.hpp"
 #include "wallpaper_geometry.hpp"
+#include "wallpaper_outputs.hpp"
 #include "wlr-layer-shell-client.h"
 
 #include <EGL/egl.h>
@@ -22,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include <sys/eventfd.h>
 #include <sys/signalfd.h>
@@ -88,9 +90,6 @@ public:
 
     ~Wayland()
     {
-        if (frame) wl_callback_destroy(frame);
-        if (layer) zwlr_layer_surface_v1_destroy(layer);
-        if (surface) wl_surface_destroy(surface);
         if (shell) {
             if (zwlr_layer_shell_v1_get_version(shell) >= ZWLR_LAYER_SHELL_V1_DESTROY_SINCE_VERSION)
                 zwlr_layer_shell_v1_destroy(shell);
@@ -110,7 +109,7 @@ public:
         std::string name;
         int scale{1};
         int pendingScale{1};
-        bool removed{};
+        WallpaperOutputState state;
     };
 
     bool discover()
@@ -120,67 +119,18 @@ public:
         return roundTrip() && roundTrip();
     }
 
-    Output* select(std::string_view name)
+    std::vector<std::string> names() const
     {
-        Output* candidate{};
-        for (auto& [id, output] : outputs) {
-            if (output.removed || output.name.empty() || (!name.empty() && output.name != name))
-                continue;
-            if (candidate)
-                throw std::runtime_error("Multiple matching outputs. Specify one with --output NAME");
-            candidate = &output;
-        }
-        if (!candidate)
-            throw std::runtime_error("Wayland output unavailable. Use --list-outputs to see connector names");
-        return candidate;
+        std::vector<std::string> names;
+        for (const auto& [id, output] : outputs)
+            if (output.state.ready && !output.state.removed && !output.name.empty())
+                names.push_back(output.name);
+        return names;
     }
 
-    void createLayer(Output& output)
+    void requireLayerShell() const
     {
         require(compositor && shell, "Wayland compositor lacks wl_compositor or zwlr_layer_shell_v1");
-        selected = &output;
-        surface = wl_compositor_create_surface(compositor);
-        require(surface, "Cannot create wallpaper surface");
-        layer = zwlr_layer_shell_v1_get_layer_surface(shell, surface, output.object,
-                                                     ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, "ascii-engine");
-        require(layer, "Cannot create background layer");
-        static constexpr zwlr_layer_surface_v1_listener events{configure, closed};
-        zwlr_layer_surface_v1_add_listener(layer, &events, this);
-        zwlr_layer_surface_v1_set_anchor(layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
-                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
-                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-        zwlr_layer_surface_v1_set_size(layer, 0, 0);
-        zwlr_layer_surface_v1_set_exclusive_zone(layer, -1);
-        zwlr_layer_surface_v1_set_keyboard_interactivity(layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-        auto* input = wl_compositor_create_region(compositor);
-        require(input, "Cannot create wallpaper input region");
-        wl_surface_set_input_region(surface, input);
-        wl_region_destroy(input);
-        wl_surface_commit(surface);
-        const auto deadline = Clock::now() + seconds{5};
-        while (!configured && !stopped) {
-            if (Clock::now() >= deadline) throw std::runtime_error("Timed out waiting for initial layer configure");
-            wait(deadline);
-        }
-    }
-
-    void setGeometry(int scale)
-    {
-        wl_surface_set_buffer_scale(surface, scale);
-        auto* opaque = wl_compositor_create_region(compositor);
-        require(opaque, "Cannot create wallpaper opaque region");
-        wl_region_add(opaque, 0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height));
-        wl_surface_set_opaque_region(surface, opaque);
-        wl_region_destroy(opaque);
-    }
-
-    void requestFrame()
-    {
-        frame = wl_surface_frame(surface);
-        require(frame, "Cannot request Wayland frame callback");
-        static constexpr wl_callback_listener events{frameDone};
-        wl_callback_add_listener(frame, &events, this);
     }
 
     // Returns true when an IPC eventfd token is ready. The caller consumes one token
@@ -227,11 +177,9 @@ public:
 
     std::unique_ptr<wl_display, decltype(&wl_display_disconnect)> display;
     std::map<uint32_t, Output> outputs;
-    Output* selected{};
-    wl_surface* surface{};
-    wl_callback* frame{};
-    bool configured{}, stopped{}, resized{true};
-    uint32_t width{}, height{};
+    bool stopped{};
+    wl_compositor* compositor{};
+    zwlr_layer_shell_v1* shell{};
 
 private:
     void dispatchPending()
@@ -275,7 +223,11 @@ private:
             static constexpr wl_output_listener events{
                 [](void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t) {},
                 [](void*, wl_output*, uint32_t, int32_t, int32_t, int32_t) {},
-                [](void* data, wl_output*) { auto& o = *static_cast<Output*>(data); o.scale = o.pendingScale; },
+                [](void* data, wl_output*) {
+                    auto& output = *static_cast<Output*>(data);
+                    output.scale = output.pendingScale;
+                    output.state.ready = true;
+                },
                 [](void* data, wl_output*, int32_t scale) { static_cast<Output*>(data)->pendingScale = std::max(1, scale); },
                 [](void* data, wl_output*, const char* name) { static_cast<Output*>(data)->name = name; },
                 [](void*, wl_output*, const char*) {}
@@ -287,98 +239,237 @@ private:
     static void removed(void* data, wl_registry*, uint32_t id)
     {
         auto& self = *static_cast<Wayland*>(data);
-        if (const auto it = self.outputs.find(id); it != self.outputs.end()) {
-            it->second.removed = true;
-            if (&it->second == self.selected) {
-                std::cerr << "Wallpaper output was removed\n";
-                self.stopped = true;
-            }
-        }
+        if (const auto it = self.outputs.find(id); it != self.outputs.end())
+            it->second.state.removed = true;
     }
 
-    static void configure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t w, uint32_t h)
+    wl_registry* registry{};
+    int signalFd_;
+};
+
+class EglContext {
+public:
+    ~EglContext()
     {
-        auto& self = *static_cast<Wayland*>(data);
+        if (!initialized_)
+            return;
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (context_ != EGL_NO_CONTEXT)
+            eglDestroyContext(display, context_);
+        eglTerminate(display);
+        eglReleaseThread();
+    }
+
+    void open(wl_display* wayland)
+    {
+        display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, wayland, nullptr);
+        if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr))
+            eglError("Opening Wayland EGL display");
+        initialized_ = true;
+        if (!eglBindAPI(EGL_OPENGL_ES_API))
+            eglError("Selecting GLES");
+        constexpr EGLint attrs[]{EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                                 EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0,
+                                 EGL_DEPTH_SIZE, 0, EGL_STENCIL_SIZE, 0, EGL_SAMPLES, 0, EGL_NONE};
+        EGLint count{};
+        if (!eglChooseConfig(display, attrs, &config, 1, &count) || !count)
+            eglError("Choosing EGL window configuration");
+        constexpr EGLint contextAttrs[]{EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+        context_ = eglCreateContext(display, config, EGL_NO_CONTEXT, contextAttrs);
+        if (context_ == EGL_NO_CONTEXT)
+            eglError("Creating EGL context");
+        // Keep the renderer and IPC command path usable with zero attached outputs.
+        if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context_))
+            eglError("Making wallpaper GLES context current without a surface");
+        require(reportContext(), "Wallpaper requires a hardware GLES context");
+        std::cout << "Native EGL: " << eglQueryString(display, EGL_VENDOR) << '\n';
+    }
+
+    void bind(EGLSurface surface)
+    {
+        if (surface == current_)
+            return;
+        if (!eglMakeCurrent(display, surface, surface, context_))
+            eglError("Switching wallpaper EGL surface");
+        current_ = surface;
+    }
+
+    void destroy(EGLSurface surface) noexcept
+    {
+        if (surface == EGL_NO_SURFACE)
+            return;
+        if (current_ == surface) {
+            if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context_))
+                std::cerr << "Could not detach closing wallpaper EGL surface\n";
+            current_ = EGL_NO_SURFACE;
+        }
+        eglDestroySurface(display, surface);
+    }
+
+    EGLDisplay display{EGL_NO_DISPLAY};
+    EGLConfig config{};
+
+private:
+    EGLContext context_{EGL_NO_CONTEXT};
+    EGLSurface current_{EGL_NO_SURFACE};
+    bool initialized_{};
+};
+
+class Wallpaper {
+public:
+    Wallpaper(Wayland& wl, Wayland::Output& output, EglContext& egl, RuntimeControl& runtime)
+        : wl_(wl), output_(output), egl_(egl), player_(runtime, target_)
+    {
+    }
+
+    ~Wallpaper()
+    {
+        egl_.destroy(eglSurface_);
+        if (window_) wl_egl_window_destroy(window_);
+        if (frame_) wl_callback_destroy(frame_);
+        if (layer_) zwlr_layer_surface_v1_destroy(layer_);
+        if (surface_) wl_surface_destroy(surface_);
+    }
+
+    void open()
+    {
+        surface_ = wl_compositor_create_surface(wl_.compositor);
+        require(surface_, "Cannot create wallpaper surface");
+        layer_ = zwlr_layer_shell_v1_get_layer_surface(wl_.shell, surface_, output_.object,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, "ascii-engine");
+        require(layer_, "Cannot create background layer");
+        static constexpr zwlr_layer_surface_v1_listener events{configure, closed};
+        zwlr_layer_surface_v1_add_listener(layer_, &events, this);
+        zwlr_layer_surface_v1_set_anchor(layer_, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                                         ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                                         ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                                         ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+        zwlr_layer_surface_v1_set_size(layer_, 0, 0);
+        zwlr_layer_surface_v1_set_exclusive_zone(layer_, -1);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(layer_, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        auto* input = wl_compositor_create_region(wl_.compositor);
+        require(input, "Cannot create wallpaper input region");
+        wl_surface_set_input_region(surface_, input);
+        wl_region_destroy(input);
+        wl_surface_commit(surface_);
+    }
+
+    void sync()
+    {
+        if (resized_ || scale_ != output_.scale) {
+            resize();
+            resized_ = false;
+        }
+        player_.sync();
+    }
+
+    Clock::time_point deadline() const
+    {
+        return wallpaperDeadline(player_.wantsFrame(), frame_ != nullptr, player_.deadline());
+    }
+
+    void render(Clock::time_point now)
+    {
+        egl_.bind(eglSurface_);
+        player_.draw(now);
+        frame_ = wl_surface_frame(surface_);
+        require(frame_, "Cannot request Wayland frame callback");
+        static constexpr wl_callback_listener events{frameDone};
+        wl_callback_add_listener(frame_, &events, this);
+        if (!eglSwapBuffers(egl_.display, eglSurface_))
+            eglError("Submitting wallpaper frame");
+        player_.presented();
+    }
+
+    RuntimeOutput state()
+    {
+        return {output_.name, logicalWidth_, logicalHeight_, width_, height_, output_.scale, player_.grid(),
+                true, drawable_, &target_};
+    }
+
+private:
+    void resize()
+    {
+        scale_ = output_.scale;
+        const auto size = wallpaperBufferSize(pendingWidth_, pendingHeight_, scale_);
+        if (!size) {
+            logicalWidth_ = logicalHeight_ = width_ = height_ = 0;
+            drawable_ = false;
+            player_.resize(0, 0, false);
+            if (frame_) {
+                wl_callback_destroy(frame_);
+                frame_ = nullptr;
+            }
+            return;
+        }
+        const int logicalWidth = static_cast<int>(pendingWidth_);
+        const int logicalHeight = static_cast<int>(pendingHeight_);
+        if (drawable_ && width_ == size->width && height_ == size->height &&
+            logicalWidth_ == logicalWidth && logicalHeight_ == logicalHeight)
+            return;
+
+        logicalWidth_ = logicalWidth;
+        logicalHeight_ = logicalHeight;
+        width_ = size->width;
+        height_ = size->height;
+        wl_surface_set_buffer_scale(surface_, scale_);
+        auto* opaque = wl_compositor_create_region(wl_.compositor);
+        require(opaque, "Cannot create wallpaper opaque region");
+        wl_region_add(opaque, 0, 0, logicalWidth_, logicalHeight_);
+        wl_surface_set_opaque_region(surface_, opaque);
+        wl_region_destroy(opaque);
+
+        if (window_) {
+            wl_egl_window_resize(window_, width_, height_, 0, 0);
+        } else {
+            window_ = wl_egl_window_create(surface_, width_, height_);
+            require(window_, "Cannot create Wayland EGL window");
+            eglSurface_ = eglCreatePlatformWindowSurface(egl_.display, egl_.config, window_, nullptr);
+            if (eglSurface_ == EGL_NO_SURFACE)
+                eglError("Creating wallpaper EGL surface");
+            egl_.bind(eglSurface_);
+            if (!eglSwapInterval(egl_.display, 0))
+                std::cerr << "EGL swap interval 0 unavailable for " << output_.name << '\n';
+        }
+        drawable_ = true;
+        player_.resize(width_, height_, true);
+        std::cout << "Wallpaper " << output_.name << ": " << logicalWidth_ << 'x' << logicalHeight_
+                  << " logical, " << width_ << 'x' << height_ << " framebuffer, scale " << scale_ << std::endl;
+    }
+
+    static void configure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height)
+    {
+        auto& self = *static_cast<Wallpaper*>(data);
         zwlr_layer_surface_v1_ack_configure(layer, serial);
-        self.configured = true;
-        self.width = w;
-        self.height = h;
-        self.resized = true;
+        self.pendingWidth_ = width;
+        self.pendingHeight_ = height;
+        self.resized_ = true;
     }
 
     static void closed(void* data, zwlr_layer_surface_v1*)
     {
-        static_cast<Wayland*>(data)->stopped = true;
+        static_cast<Wallpaper*>(data)->output_.state.closed = true;
     }
 
     static void frameDone(void* data, wl_callback* callback, uint32_t)
     {
         wl_callback_destroy(callback);
-        static_cast<Wayland*>(data)->frame = nullptr;
+        static_cast<Wallpaper*>(data)->frame_ = nullptr;
     }
 
-    wl_registry* registry{};
-    wl_compositor* compositor{};
-    zwlr_layer_shell_v1* shell{};
-    zwlr_layer_surface_v1* layer{};
-    int signalFd_;
-};
-
-class EglWindow {
-public:
-    ~EglWindow()
-    {
-        if (initialized_) {
-            eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
-            if (context_ != EGL_NO_CONTEXT) eglDestroyContext(display_, context_);
-            eglTerminate(display_);
-            eglReleaseThread();
-        }
-        if (window_) wl_egl_window_destroy(window_);
-    }
-
-    void open(Wayland& wl, int width, int height)
-    {
-        display_ = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, wl.display.get(), nullptr);
-        if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr))
-            eglError("Opening Wayland EGL display");
-        initialized_ = true;
-        if (!eglBindAPI(EGL_OPENGL_ES_API)) eglError("Selecting GLES");
-        constexpr EGLint attrs[]{EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-                                 EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0,
-                                 EGL_DEPTH_SIZE, 0, EGL_STENCIL_SIZE, 0, EGL_SAMPLES, 0, EGL_NONE};
-        EGLConfig config{};
-        EGLint count{};
-        if (!eglChooseConfig(display_, attrs, &config, 1, &count) || !count)
-            eglError("Choosing EGL window configuration");
-        constexpr EGLint contextAttrs[]{EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
-        context_ = eglCreateContext(display_, config, EGL_NO_CONTEXT, contextAttrs);
-        if (context_ == EGL_NO_CONTEXT) eglError("Creating EGL context");
-        window_ = wl_egl_window_create(wl.surface, width, height);
-        require(window_, "Cannot create Wayland EGL window");
-        surface_ = eglCreatePlatformWindowSurface(display_, config, window_, nullptr);
-        if (surface_ == EGL_NO_SURFACE || !eglMakeCurrent(display_, surface_, surface_, context_))
-            eglError("Creating EGL window surface");
-        require(reportContext(), "Wallpaper requires a hardware GLES context");
-        std::cout << "Native EGL: " << eglQueryString(display_, EGL_VENDOR) << '\n';
-        if (!eglSwapInterval(display_, 0))
-            std::cerr << "EGL swap interval 0 unavailable. Driver throttling remains active\n";
-    }
-
-    void resize(int width, int height) { wl_egl_window_resize(window_, width, height, 0, 0); }
-    void swap()
-    {
-        if (!eglSwapBuffers(display_, surface_))
-            eglError("Submitting wallpaper frame");
-    }
-
-private:
-    EGLDisplay display_{EGL_NO_DISPLAY};
-    EGLContext context_{EGL_NO_CONTEXT};
-    EGLSurface surface_{EGL_NO_SURFACE};
+    Wayland& wl_;
+    Wayland::Output& output_;
+    EglContext& egl_;
+    FlowScene::Target target_;
+    ScenePlayer player_;
+    wl_surface* surface_{};
+    zwlr_layer_surface_v1* layer_{};
+    wl_callback* frame_{};
     wl_egl_window* window_{};
-    bool initialized_{};
+    EGLSurface eglSurface_{EGL_NO_SURFACE};
+    uint32_t pendingWidth_{}, pendingHeight_{};
+    int logicalWidth_{}, logicalHeight_{}, width_{}, height_{}, scale_{};
+    bool resized_{}, drawable_{};
 };
 
 bool notify(int fd)
@@ -387,15 +478,6 @@ bool notify(int fd)
     ssize_t result;
     do { result = write(fd, &value, sizeof(value)); } while (result < 0 && errno == EINTR);
     return result == sizeof(value);
-}
-
-void updateSize(Wayland& wl, int& scale, int& width, int& height)
-{
-    scale = wl.selected->scale;
-    const auto buffer = wallpaperBufferSize(wl.width, wl.height, scale);
-    require(buffer.has_value(), "Compositor supplied invalid wallpaper dimensions");
-    width = buffer->width;
-    height = buffer->height;
 }
 
 } // namespace
@@ -408,7 +490,7 @@ int listWaylandOutputs()
     if (!wl.discover()) return 0;
     std::map<std::string, int> named;
     for (const auto& [id, output] : wl.outputs)
-        if (!output.removed && !output.name.empty())
+        if (output.state.ready && !output.state.removed && !output.name.empty())
             named.emplace(output.name, output.scale);
     for (const auto& [name, scale] : named)
         std::cout << name << " (scale " << scale << ")\n";
@@ -416,54 +498,89 @@ int listWaylandOutputs()
     return 0;
 }
 
-int runWallpaper(const PreviewOptions& options, std::string_view output)
+int runWallpaper(const PreviewOptions& options, std::span<const std::string> requested)
 {
     SignalMask mask;
     const Fd signalFd(signalfd(-1, &mask.set, SFD_NONBLOCK | SFD_CLOEXEC));
     Wayland wl(signalFd.value);
-    if (!wl.discover()) return 0;
-    auto* selected = wl.select(output);
-    wl.createLayer(*selected);
-    if (wl.stopped) return 0;
+    if (!wl.discover())
+        return 0;
+    const WallpaperSelection selection(requested, wl.names());
+    wl.requireLayerShell();
 
-    int scale{}, width{}, height{};
-    updateSize(wl, scale, width, height);
-    EglWindow egl;
-    egl.open(wl, width, height);
+    EglContext egl;
+    egl.open(wl.display.get());
+    FlowScene scene;
+    RuntimeControl runtime(scene, *options.scene, options.sceneColors);
+    runtime.backend = "wayland-wallpaper";
+    runtime.pointerAvailable = false;
     auto atlas = generateGlyphAtlas(options.fontPath, options.fontPixels);
-    ScenePlayer player(atlas, options);
-    player.runtime.backend = "wayland-wallpaper";
-    player.runtime.output = selected->name;
-    player.runtime.pointerAvailable = false;
+    initializeScene(runtime, atlas, options);
+    std::map<uint32_t, std::unique_ptr<Wallpaper>> wallpapers;
     Fd commands(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK | EFD_SEMAPHORE));
     auto server = openSceneServer(options, [&commands] { return notify(commands.value); });
 
+    const auto dispatch = [&](const Json::Value& request) {
+        const std::string_view command = request["command"].asCString();
+        if (command != "get-state" && command != "set-font" && command != "set-font-size")
+            return runtime.request(request);
+        std::vector<RuntimeOutput> outputs;
+        for (const auto& [id, output] : wl.outputs) {
+            if (!output.state.ready || output.name.empty() || !selection.includes(output.name))
+                continue;
+            const auto it = wallpapers.find(id);
+            outputs.push_back(it != wallpapers.end() ? it->second->state() :
+                              RuntimeOutput{.name = output.name, .scale = output.scale, .connected = true});
+        }
+        for (const auto& name : selection.names()) {
+            if (std::ranges::find(outputs, name, &RuntimeOutput::name) == outputs.end())
+                outputs.push_back(RuntimeOutput{.name = name});
+        }
+        std::ranges::sort(outputs, {}, &RuntimeOutput::name);
+        auto reply = runtime.request(request, outputs);
+        if (command == "get-state" && reply["ok"].asBool())
+            reply["result"]["outputMode"] = selection.all() ? "all" : "explicit";
+        return reply;
+    };
+
+    bool commandReady{};
     while (!wl.stopped) {
-        if (wl.resized || scale != selected->scale) {
-            updateSize(wl, scale, width, height);
-            wl.setGeometry(scale);
-            egl.resize(width, height);
-            player.resize(width, height, true);
-            player.runtime.logicalWidth = static_cast<int>(wl.width);
-            player.runtime.logicalHeight = static_cast<int>(wl.height);
-            player.runtime.bufferScale = scale;
-            wl.resized = false;
-            std::cout << "Wallpaper " << selected->name << ": " << wl.width << 'x' << wl.height
-                      << " logical, " << width << 'x' << height << " framebuffer, scale " << scale << std::endl;
+        for (auto it = wl.outputs.begin(); it != wl.outputs.end();) {
+            auto& [id, output] = *it;
+            if (output.state.removed || output.state.closed)
+                wallpapers.erase(id);
+            if (output.state.removed) {
+                wl_output_release(output.object);
+                it = wl.outputs.erase(it);
+                continue;
+            }
+            if (output.state.canCreateLayer() && !output.name.empty() &&
+                selection.includes(output.name) && !wallpapers.contains(id)) {
+                auto wallpaper = std::make_unique<Wallpaper>(wl, output, egl, runtime);
+                wallpaper->open();
+                wallpapers.emplace(id, std::move(wallpaper));
+            }
+            ++it;
         }
-        player.sync();
-        const auto now = Clock::now();
-        if (player.wantsFrame() && !wl.frame && now >= player.deadline()) {
-            player.draw(now);
-            wl.requestFrame();
-            egl.swap();
-            player.presented();
+
+        auto deadline = Clock::time_point::max();
+        for (auto& [id, wallpaper] : wallpapers) {
+            wallpaper->sync();
+            const auto now = Clock::now();
+            if (wallpaper->deadline() <= now)
+                wallpaper->render(now);
+            deadline = std::min(deadline, wallpaper->deadline());
         }
-        const auto deadline = player.wantsFrame() && !wl.frame ? player.deadline() : Clock::time_point::max();
+        if (commandReady) {
+            commandReady = false;
+            server->dispatchOne(dispatch);
+            continue; // Commands can change each player's deadline or drawable settings.
+        }
         if (wl.wait(deadline, server ? commands.value : -1)) {
             uint64_t token{};
-            if (read(commands.value, &token, sizeof(token)) == sizeof(token))
-                player.dispatch(*server);
+            if (read(commands.value, &token, sizeof(token)) != sizeof(token))
+                continue;
+            commandReady = true;
         }
     }
     return 0;

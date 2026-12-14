@@ -4,6 +4,7 @@
 #include <iostream>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "preview.hpp"
 #include "wayland_wallpaper.hpp"
@@ -29,7 +30,8 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     std::optional<float> speed;
     std::optional<float> scale;
     InteractionConfig interaction;
-    std::string sceneId, sceneDir, ipcInstance, output;
+    std::string sceneId, sceneDir, ipcInstance;
+    std::vector<std::string> outputs;
     bool explicitInteraction = false;
     bool sizeSeen = false;
     std::optional<GridPattern> pattern;
@@ -55,9 +57,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         const std::string_view value{argv[i + 1]};
 
         if (outputOption) {
-            if (!output.empty()) return optionError("Repeated option", key);
-            if (value.empty()) return optionError("Expected a Wayland output name", key);
-            output = value;
+            outputs.emplace_back(value);
         } else if (packageOption) {
             auto& dest = key == "--scene" ? sceneId : key == "--scene-dir" ? sceneDir : ipcInstance;
             if(!dest.empty())return optionError("Repeated option",key);
@@ -153,7 +153,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     }
 
     try {
-        if (wallpaper) return runWallpaper(options, output);
+        if (wallpaper) return runWallpaper(options, outputs);
         return runPreview(smokeTest, &options);
     } catch (const std::exception& error) {
         std::cerr << (wallpaper ? "Wallpaper" : sceneMode ? "Scene preview" : gridMode ? "Grid preview" : "Atlas preview") << " failed: " << error.what() << '\n';
@@ -221,7 +221,7 @@ int main(int argc, char* argv[])
                "RRGGBB]\n"
                "       ascii-engine --scene-smoke-test --font PATH [--font-size PIXELS] [--fps FPS]\n"
                "       ascii-engine --list-outputs\n"
-               "       ascii-engine --wallpaper [--output NAME] --font PATH [scene preview options]\n"
+               "       ascii-engine --wallpaper [--output NAME ... | --output all] --font PATH [scene preview options]\n"
                "       ascii-engine --ctl [--instance NAME] COMMAND [ARGS]\n"
                "  Add --ipc NAME to a scene preview or wallpaper to enable local control.\n"
                "  --list-scenes [--scene-dir PATH]; scene preview accepts --scene ID and --scene-dir "

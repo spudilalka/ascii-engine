@@ -63,7 +63,7 @@ private:
     QString foreground_, background_;
     QJsonArray libraryNames_;
     QWidget* controls_;
-    QLabel *connection_, *details_, *sceneInfo_, *notice_;
+    QLabel *connection_, *details_, *sceneInfo_, *outputs_, *notice_;
     QLineEdit *instance_, *font_;
     QListWidget* library_;
     QSpinBox *fontSize_, *fps_;

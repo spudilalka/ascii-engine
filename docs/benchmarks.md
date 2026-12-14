@@ -155,3 +155,28 @@ Release, Hyprland 0.57.2, GeForce GTX 1660 SUPER, NVIDIA 620.85.02, OpenGL ES 3.
 | Koi Pond, 60 FPS | 420 | 60.00 | 1.14% | 0.318 ms |
 
 A 5-second paused Flow sample submitted no buffers and accumulated no measurable process CPU ticks. After resume it reached 60 submissions/s. A separate run suppressed the native frame callback after one submission. Over 4 seconds it accumulated no measurable process CPU ticks and submitted no further buffers while still accepting scene, FPS, pause, resume and state requests. These rates describe engine submissions. Visible presentation of either background layer depends on compositor stacking.
+
+## Multi-output native wallpaper (TASK-011B)
+
+Release, Hyprland 0.57.2, GeForce GTX 1660 SUPER, NVIDIA 620.85.02, OpenGL ES 3.2, Liberation Mono 16 px. Every output was 1920 × 1080 logical and physical at scale 1. The single-output runs used DP-1. The two-output columns list HDMI-A-1 first and DP-1 second. The existing omarchy-background layers and desktop session remained active.
+
+Each row is a 20-second steady interval. Submission rate counts successful eglSwapBuffers calls. Nonblocking GL_EXT_disjoint_timer_query samples cover the engine's two draw passes per frame. Process CPU is the percentage of one logical CPU over the interval. RSS is the higher process-resident reading at the start or end of the interval. NVIDIA clock and power readings are whole-GPU means, including the compositor and other desktop work.
+
+| Scene | Outputs | Cap | Submissions/s per output | GPU ms per output | Process CPU | RSS | GPU clock | GPU power |
+| --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| Water | 1 | 30 | 30.00 | 0.359 | 0.55% | 93.6 MiB | 666 MHz | 25.0 W |
+| Water | 2 | 30 | 30.00 / 30.00 | 0.286 / 0.285 | 1.05% | 93.8 MiB | 939 MHz | 30.8 W |
+| Water | 1 | 60 | 59.95 | 0.318 | 1.00% | 94.0 MiB | 768 MHz | 27.3 W |
+| Water | 2 | 60 | 60.00 / 59.95 | 0.210 / 0.209 | 1.80% | 94.5 MiB | 921 MHz | 33.3 W |
+| Koi Pond | 1 | 30 | 30.00 | 0.356 | 0.55% | 93.8 MiB | 836 MHz | 25.7 W |
+| Koi Pond | 2 | 30 | 30.00 / 30.00 | 0.284 / 0.282 | 1.10% | 94.1 MiB | 978 MHz | 31.0 W |
+| Koi Pond | 1 | 60 | 60.00 | 0.318 | 1.05% | 94.2 MiB | 916 MHz | 30.0 W |
+| Koi Pond | 2 | 60 | 60.05 / 60.00 | 0.222 / 0.223 | 1.80% | 94.7 MiB | 880 MHz | 30.8 W |
+
+Observed swap latency across active runs was 0.040–0.099 ms at the 95th percentile, with a maximum of 1.606 ms. A swap still holds the shared render thread while it executes. The measurements characterize the local driver and compositor under these conditions. Totals characterize submissions, and physical presentation also depends on output refresh and compositor stacking. Clock and power differences affect the per-draw timings, so the comparison does not isolate shader cost at fixed clocks.
+
+Five-second paused Water samples sent no buffers and added no measurable process CPU ticks on either configuration. Whole-GPU readings averaged 510 MHz and 23.2–23.5 W while paused. Ten CLI ping calls per configuration, including client launch, had medians of 1.71–2.01 ms and a worst sample of 2.62 ms during the benchmark.
+
+In a separate integration run on the two Hyprland layers, a probe withheld the first surface's frame callback after its first submission. The other surface submitted 360 frames over six seconds at a 60 FPS cap. CLI ping had a 1.74 ms median, and scene changes completed with the callback still withheld. Synthetic registry removal and re-addition exercised two, one, zero, one and two drawables with the same socket in both explicit and all-outputs modes. A scene switch and font replacement made with zero drawables persisted when the surfaces returned. The physical monitor connections were unchanged.
+
+A separate injected integer scale change moved one surface from 1920 × 1080 to 3840 × 2160 and back at the same logical size. The other surface kept its original dimensions. Both resumed at 30 submissions/s after the paused reconfiguration. No compositor settings changed in these tests.

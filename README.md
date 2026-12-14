@@ -4,7 +4,7 @@ ascii-engine is a Linux project for a lightweight, GPU-accelerated ASCII wallpap
 
 ## Current status
 
-Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The animated flow preview generates a grid of glyph indices on the GPU and renders it through the same glyph renderer. Static previews redraw on window events. The same scenes can run as native Wayland wallpaper on one selected output.
+Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The animated flow preview generates a grid of glyph indices on the GPU and renders it through the same glyph renderer. Static previews redraw on window events. The same scenes can run as native Wayland wallpaper across multiple outputs in one process.
 
 ### External scene library
 
@@ -58,26 +58,28 @@ Use Refresh to pick up settings changed by keyboard or CLI. Studio reconnects af
 
 ## Native Wayland wallpaper
 
-From the running Wayland session, list connector names and start the wallpaper on one output.
+From the running Wayland session, list the connector names and choose one or more outputs.
 
 ```sh
 ./build/release/ascii-engine --list-outputs
-./build/release/ascii-engine --wallpaper --output DP-1 --scene water \
+./build/release/ascii-engine --wallpaper --output DP-1 --output HDMI-A-1 --scene water \
   --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
 ```
 
-Use `--output NAME` when multiple named outputs are available. With exactly one named output, it is selected automatically. An unavailable name fails with an error. The compositor supplies logical dimensions, and the backend multiplies them by the integer output scale for the framebuffer. If the selected output is removed or Hyprland closes the layer, the wallpaper exits. Fractional scaling and multiple simultaneous outputs are future work.
+Repeat `--output NAME` for specific monitors, or use `--output all` by itself for every named output. When exactly one output is connected, omitting `--output` selects it automatically. The engine rejects duplicate connectors, unknown connectors at startup and a mixture of `all` and explicit names.
+
+The compositor supplies logical dimensions. Each surface uses its own integer scale for the framebuffer. In all-outputs mode, new named outputs join automatically. In explicit mode, the engine waits for a selected connector to return under the same name. The IPC socket stays available when all selected outputs are disconnected. A layer closed by the compositor stays unavailable until the connector is advertised again. Studio displays each output's dimensions and availability. Click Refresh after a display change to request a new snapshot.
 
 From a second terminal, run `./build/release/ascii-studio --instance default` or `./build/release/ascii-engine --ctl get-state`. The surface is click-through and has no keyboard shortcuts. Pointer effects are suspended in wallpaper mode. Scene animation such as ambient Water and Koi continues to run. Press Ctrl+C in the wallpaper terminal or send `kill -TERM PID` using the wallpaper process's PID to shut it down.
 
-Use `hyprctl layers` to find the `ascii-engine` background layer and `hyprctl clients` to inspect regular application windows. To check the visual result, show the desktop on the chosen output and open a window over the wallpaper. If another wallpaper such as `omarchy-background` occupies the same layer, either surface can obscure the other according to compositor stacking. For an unobstructed manual check, temporarily hide or stop the existing wallpaper with its own controls on that output, then restore it when finished.
+Use `hyprctl layers` to find the `ascii-engine` background layer on each selected output and `hyprctl clients` to inspect regular application windows. To check the visual result, show the desktop on the chosen output and open a window over the wallpaper. If another wallpaper such as `omarchy-background` occupies the same layer, either surface can obscure the other according to compositor stacking. For an unobstructed manual check, temporarily hide or stop the existing wallpaper with its own controls on that output, then restore it when finished.
 
 ## Planned features
 
 - Additional procedural GLSL scenes, ASCII image conversion, and animated scene transitions.
 - Audio-reactive effects and additional pointer bindings.
 - Configurable glyph sets, fonts, palettes, and scene parameters with live reloading.
-- Multiple monitors and adaptive rendering.
+- Independent per-monitor settings, panoramic scenes, and adaptive rendering.
 
 ## Technical stack
 

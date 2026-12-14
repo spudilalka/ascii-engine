@@ -156,6 +156,15 @@ private slots:
         auto* notice = find.operator()<QLabel>("notice");
         auto* tabs = find.operator()<QTabWidget>("settingsTabs");
         QTRY_COMPARE(list->count(), 4);
+        const auto outputs = qEnvironmentVariable("STUDIO_TEST_EXPECT_OUTPUTS");
+        if (!outputs.isEmpty()) {
+            const auto* outputLabel = find.operator()<QLabel>("outputs");
+            QVERIFY(outputLabel);
+            for (const auto& output : outputs.split(','))
+                QTRY_VERIFY(outputLabel->text().contains(output));
+            QVERIFY(outputLabel->text().contains("1920"));
+            QVERIFY(outputLabel->text().contains("1080"));
+        }
         auto itemFor = [&](const QString& id) -> QListWidgetItem* {
             for (int i = 0; i < list->count(); ++i)
                 if (list->item(i)->data(Qt::UserRole) == id)

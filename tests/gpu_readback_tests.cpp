@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -561,6 +562,37 @@ void verifyAgents(const GlyphAtlas& atlas)
             "Selecting koi did not reinitialize");
 }
 
+void verifyOutputTargets(const GlyphAtlas& atlas, const char* font)
+{
+    FlowScene scene;
+    FlowScene::Target first, second;
+    const GridSize size{110, 66};
+    require(scene.initialize(atlas, 1, readPackage(defaultScenes() / "koi-pond")), "Shared scene initialization");
+    require(scene.generate(first, size, 0, {}, {}, 0) && scene.generate(second, size, 0, {}, {}, 0),
+            "Generate independent targets");
+    const auto initial = readIndices(first.grid());
+    require(first.grid().name != second.grid().name && readIndices(second.grid()) == initial,
+            "Targets share grid storage or initialization diverged");
+    require(scene.generate(first, size, 0, {}, {}, 1.5) && readIndices(first.grid()) != initial &&
+                scene.generate(second, size, 0, {}, {}, 0) && readIndices(second.grid()) == initial,
+            "Rendering one target advanced the other target's simulation");
+
+    const auto fontCandidate = generateGlyphAtlas(font, 18);
+    const GridSize firstSize{150, 80}, secondSize{90, 55};
+    const auto before = first.grid().name;
+    const FlowScene::AtlasTarget invalid[]{{first, firstSize}, {second, {std::numeric_limits<int>::max(), 90}}};
+    require(!scene.replaceAtlasForTargets(fontCandidate, invalid) && first.grid().name == before &&
+                readIndices(second.grid()) == initial,
+            "Failed atlas preparation changed an existing target");
+    const FlowScene::AtlasTarget valid[]{{first, firstSize}, {second, secondSize}};
+    require(scene.replaceAtlasForTargets(fontCandidate, valid) &&
+                scene.generate(first, firstSize, 0, {}, {}, 1.5) &&
+                scene.generate(second, secondSize, 0, {}, {}, 0) &&
+                readIndices(first.grid()).size() == *gridByteCount(firstSize) &&
+                readIndices(second.grid()).size() == *gridByteCount(secondSize),
+            "Font replacement did not update both targets");
+}
+
 void verifyRuntime(const GlyphAtlas& atlas, const char* font)
 {
     FlowScene scene;
@@ -666,6 +698,7 @@ int main(int argc, char* argv[])
         verifyFlow(atlas, target);
         verifyRuntime(atlas, argv[1]);
         verifyAgents(atlas);
+        verifyOutputTargets(atlas, argv[1]);
         verifyWaterAcrossFontSizes(argv[1]);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

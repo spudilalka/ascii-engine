@@ -18,6 +18,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStringList>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QVBoxLayout>
@@ -321,10 +322,16 @@ Window::Window(const QString& instance)
     details_ = label();
     details_->setObjectName("details");
     details_->setWordWrap(true);
+    outputs_ = label();
+    outputs_->setObjectName("outputs");
+    outputs_->setWordWrap(true);
+    outputs_->setTextFormat(Qt::PlainText);
+    outputs_->hide();
     notice_ = label();
     notice_->setObjectName("notice");
     notice_->setWordWrap(true);
     main->addWidget(details_);
+    main->addWidget(outputs_);
     main->addWidget(notice_);
 
     debounce_.setSingleShot(true);
@@ -347,8 +354,9 @@ Window::Window(const QString& instance)
             refresh();
         } else {
             details_->clear();
+            outputs_->hide();
             notice_->setText(
-                tr("%1\nStart a scene preview with --ipc %2, then connect here.").arg(message, client_.instance()));
+                tr("%1\nStart a scene preview or wallpaper with --ipc %2, then connect here.").arg(message, client_.instance()));
         }
     });
     connect(&client_, &Connection::completed, this, &Window::reviewResponse);
@@ -577,6 +585,39 @@ void Window::present(const QJsonObject& state)
         effects.append(def);
     }
     effects_->present(effects);
+    const bool showOutputs = state.contains("outputMode");
+    outputs_->setVisible(showOutputs);
+    if (showOutputs) {
+        QStringList lines;
+        for (const auto& item : state.value("outputs").toArray()) {
+            const auto output = item.toObject();
+            const auto name = output.value("name").toString();
+            if (!output.value("rendering").toBool()) {
+                lines << (output.value("connected").toBool() ? tr("%1 · Waiting for a drawable surface").arg(name)
+                                                            : tr("%1 · Disconnected").arg(name));
+                continue;
+            }
+            const auto surface = output.value("surface").toObject();
+            const auto framebuffer = output.value("framebuffer").toObject();
+            const auto outputGrid = output.value("grid").toObject();
+            lines << tr("%1 · %2 × %3 logical @ %4× · %5 × %6 framebuffer · %7 × %8 cells")
+                         .arg(name)
+                         .arg(surface.value("width").toInt()).arg(surface.value("height").toInt())
+                         .arg(surface.value("bufferScale").toInt())
+                         .arg(framebuffer.value("width").toInt()).arg(framebuffer.value("height").toInt())
+                         .arg(outputGrid.value("columns").toInt()).arg(outputGrid.value("rows").toInt());
+        }
+        if (lines.empty())
+            lines << tr("Waiting for outputs");
+        if (state.value("outputMode").toString() == "all")
+            lines.prepend(tr("All outputs"));
+        outputs_->setText(lines.join('\n'));
+        details_->setText(tr("%1 · %2 FPS target · %3 × %4 px glyph · %5 px font · %6")
+                              .arg(scene.value("name").toString()).arg(fps_->value())
+                              .arg(font.value("cellWidth").toInt()).arg(font.value("cellHeight").toInt())
+                              .arg(fontSize_->value()).arg(paused ? tr("Paused") : tr("Playing")));
+        return;
+    }
     const auto fb = state.value("framebuffer").toObject();
     const auto grid = state.value("grid").toObject();
     details_->setText(

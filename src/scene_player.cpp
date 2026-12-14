@@ -6,28 +6,38 @@
 
 namespace ascii_engine {
 
-ScenePlayer::ScenePlayer(GlyphAtlas& atlas, const PreviewOptions& options)
-    : runtime(scene, *options.scene, options.sceneColors), schedule_(runtime.fps, Clock::now()),
-      scheduledFps_(runtime.fps), lastSample_(schedule_.deadline())
+void initializeScene(RuntimeControl& runtime, GlyphAtlas& atlas, const PreviewOptions& options)
 {
     runtime.initialize(atlas);
     atlas = {};
     runtime.font = fs::absolute(options.fontPath).string();
     runtime.fontSize = options.fontPixels;
-    lastPresented_ = runtime.interaction;
-    visible_.preset = runtime.interaction.config.preset;
-    std::cout << "Scene: " << scene.active().id << ", target " << runtime.fps << " FPS, speed "
+    std::cout << "Scene: " << runtime.scene.active().id << ", target " << runtime.fps << " FPS, speed "
               << runtime.speed << ", scale " << options.scene->scale << '\n';
+}
+
+ScenePlayer::ScenePlayer(RuntimeControl& runtime, FlowScene::Target& target)
+    : runtime_(runtime), target_(target), schedule_(runtime.fps, Clock::now()), scheduledFps_(runtime.fps),
+      inputRevision_(runtime.inputRevision), fontRevision_(runtime.fontRevision),
+      redrawRevision_(runtime.redrawRevision), speed_(runtime.speed), lastSample_(schedule_.deadline()),
+      lastPresented_(runtime.interaction)
+{
+    visible_.preset = runtime.interaction.config.preset;
 }
 
 void ScenePlayer::resize(int width, int height, bool drawable)
 {
-    const auto grid = completeCells(width, height, runtime.cellWidth, runtime.cellHeight);
-    if (grid != runtime.grid)
-        scene.discardAgentInput();
-    runtime.width = width;
-    runtime.height = height;
-    runtime.grid = grid;
+    const auto grid = completeCells(width, height, runtime_.cellWidth, runtime_.cellHeight);
+    if (grid != grid_)
+        target_.discardAgentInput();
+    width_ = width;
+    height_ = height;
+    grid_ = grid;
+    if (&target_ == &runtime_.scene.defaultTarget()) {
+        runtime_.width = width;
+        runtime_.height = height;
+        runtime_.grid = grid;
+    }
     drawable_ = drawable && width > 0 && height > 0;
     redraw_ = true;
     if (!drawable_ || grid == GridSize{})
@@ -36,37 +46,46 @@ void ScenePlayer::resize(int width, int height, bool drawable)
 
 void ScenePlayer::cancelInput()
 {
-    const auto config = runtime.interaction.config;
-    runtime.interaction = lastPresented_;
-    runtime.interaction.config = config;
-    runtime.interaction.cancelInput();
-    scene.discardAgentInput();
+    if (runtime_.pointerAvailable) {
+        const auto config = runtime_.interaction.config;
+        runtime_.interaction = lastPresented_;
+        runtime_.interaction.config = config;
+        runtime_.interaction.cancelInput();
+    }
+    target_.discardAgentInput();
 }
 
 void ScenePlayer::sync()
 {
-    if (runtime.resetInput) {
-        visible_ = runtime.interaction.frame(runtime.sampleSeconds);
-        lastPresented_ = runtime.interaction;
-        runtime.resetInput = false;
+    if (inputRevision_ != runtime_.inputRevision) {
+        inputRevision_ = runtime_.inputRevision;
+        visible_.preset = runtime_.interaction.config.preset;
+        if (runtime_.pointerAvailable) {
+            visible_ = runtime_.interaction.frame(lastSeconds_);
+            lastPresented_ = runtime_.interaction;
+        }
     }
-    if (runtime.fontChanged) {
-        resize(runtime.width, runtime.height, drawable_);
-        runtime.fontChanged = false;
+    if (fontRevision_ != runtime_.fontRevision) {
+        fontRevision_ = runtime_.fontRevision;
+        resize(width_, height_, drawable_);
     }
-    if (runtime.dirty) {
+    if (redrawRevision_ != runtime_.redrawRevision) {
+        redrawRevision_ = runtime_.redrawRevision;
         redraw_ = gridDirty_ = true;
-        runtime.dirty = false;
     }
-    if (runtime.paused && !wasPaused_)
+    if (runtime_.paused && !wasPaused_)
         cancelInput();
-    wasPaused_ = runtime.paused;
+    wasPaused_ = runtime_.paused;
     const auto now = Clock::now();
-    if (runtime.fps != scheduledFps_) {
-        scheduledFps_ = runtime.fps;
+    if (runtime_.fps != scheduledFps_) {
+        scheduledFps_ = runtime_.fps;
         schedule_.setFps(scheduledFps_, now);
     }
-    const bool animate = drawable_ && runtime.grid != GridSize{} && !runtime.paused;
+    if (speed_ != runtime_.speed) {
+        phaseOffset_ += lastSeconds_ * (speed_ - runtime_.speed);
+        speed_ = runtime_.speed;
+    }
+    const bool animate = drawable_ && grid_ != GridSize{} && !runtime_.paused;
     schedule_.setRunning(animate, animate ? now : lastSample_);
 }
 
@@ -74,28 +93,31 @@ void ScenePlayer::draw(Clock::time_point now)
 {
     frameTime_ = now;
     const auto seconds = schedule_.seconds(now);
-    if (running())
-        visible_ = runtime.interaction.frame(seconds);
-    if ((running() || gridDirty_ || scene.grid().size != runtime.grid) &&
-        !scene.generate(runtime.grid, runtime.sceneTime(seconds), visible_, runtime.interaction.config, seconds))
+    if (running() && runtime_.pointerAvailable)
+        visible_ = runtime_.interaction.frame(seconds);
+    if ((running() || gridDirty_ || target_.grid().size != grid_) &&
+        !runtime_.scene.generate(target_, grid_, phaseOffset_ + seconds * speed_, visible_,
+                                 runtime_.interaction.config, seconds))
         throw std::runtime_error("Scene generation failed");
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    runtime.glyphRenderer().draw(runtime.width, runtime.height, runtime.colors, scene.grid());
+    runtime_.glyphRenderer().draw(width_, height_, runtime_.colors, target_.grid());
     if (!checkGlError("Drawing animated glyphs"))
         throw std::runtime_error("Scene rendering failed");
 }
 
 void ScenePlayer::presented()
 {
-    if (!reported_ && runtime.grid != GridSize{}) {
-        std::cout << "Scene framebuffer complete: GL_R8UI " << runtime.grid.columns << 'x'
-                  << runtime.grid.rows << ", " << *gridByteCount(runtime.grid) << " bytes, output "
-                  << runtime.width << 'x' << runtime.height << " pixels" << std::endl;
+    if (!reported_ && grid_ != GridSize{}) {
+        std::cout << "Scene framebuffer complete: GL_R8UI " << grid_.columns << 'x' << grid_.rows
+                  << ", " << *gridByteCount(grid_) << " bytes, output " << width_ << 'x' << height_
+                  << " pixels" << std::endl;
         reported_ = true;
     }
-    if (running())
-        lastPresented_ = runtime.interaction;
-    runtime.sampleSeconds = schedule_.seconds(frameTime_);
+    if (running() && runtime_.pointerAvailable)
+        lastPresented_ = runtime_.interaction;
+    lastSeconds_ = schedule_.seconds(frameTime_);
+    if (runtime_.pointerAvailable)
+        runtime_.sampleSeconds = lastSeconds_;
     lastSample_ = frameTime_;
     schedule_.submitted(frameTime_);
     redraw_ = gridDirty_ = false;
@@ -103,7 +125,7 @@ void ScenePlayer::presented()
 
 void ScenePlayer::dispatch(ipc::Server& server)
 {
-    server.dispatchOne([this](const Json::Value& request) { return runtime.request(request); });
+    server.dispatchOne([this](const Json::Value& request) { return runtime_.request(request); });
 }
 
 std::unique_ptr<ipc::Server> openSceneServer(const PreviewOptions& options, std::function<bool()> wake)

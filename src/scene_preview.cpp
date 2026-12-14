@@ -153,8 +153,10 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
 {
     using Clock = ScenePlayer::Clock;
     using namespace std::chrono;
-    ScenePlayer player(atlas, options);
-    auto& runtime = player.runtime;
+    FlowScene scene;
+    RuntimeControl runtime(scene, *options.scene, options.sceneColors);
+    initializeScene(runtime, atlas, options);
+    ScenePlayer player(runtime, scene.defaultTarget());
     auto& interaction = runtime.interaction;
     const Uint32 wakeEvent = options.scene->ipcInstance.empty() ? 0 : SDL_RegisterEvents(1);
     if (!wakeEvent && !options.scene->ipcInstance.empty())
@@ -220,6 +222,8 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
         }
         for (int n = 0; received && n < 64; ++n) {
             const bool wasPaused = runtime.paused;
+            const auto fontRevision = runtime.fontRevision;
+            const auto inputRevision = runtime.inputRevision;
             bool handled = false;
             if (server && event.type == wakeEvent) {
                 player.dispatch(*server);
@@ -232,11 +236,11 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                     handled = true;
                 }
             }
-            if (!handled && !handleEvent(event, state, interaction, player.seconds(), runtime.paused, player.scene))
+            if (!handled && !handleEvent(event, state, interaction, player.seconds(), runtime.paused, scene))
                 return smokeTest ? EXIT_FAILURE : EXIT_SUCCESS;
-            if (runtime.fontChanged)
+            if (runtime.fontRevision != fontRevision)
                 state.geometryChanged = true;
-            if (runtime.resetInput || wasPaused != runtime.paused)
+            if (runtime.inputRevision != inputRevision || wasPaused != runtime.paused)
                 state.refreshPointer = true;
             if (handled || state.geometryChanged)
                 break;
