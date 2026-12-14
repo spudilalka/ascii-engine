@@ -4,7 +4,7 @@ ascii-engine is a Linux project for a lightweight, GPU-accelerated ASCII wallpap
 
 ## Current status
 
-Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The animated flow preview generates a grid of glyph indices on the GPU and renders it through the same glyph renderer. Static previews redraw on window events. Native desktop wallpaper integration is a future milestone.
+Version 0.1.0 opens a resizable Wayland preview using OpenGL ES. With an explicitly selected font, it can display the printable ASCII glyph atlas or draw a static grid of glyph indices in one GPU draw call. The animated flow preview generates a grid of glyph indices on the GPU and renders it through the same glyph renderer. Static previews redraw on window events. The same scenes can run as native Wayland wallpaper on one selected output.
 
 ### External scene library
 
@@ -44,7 +44,7 @@ Use a second terminal for the client commands. Change the instance with `--ctl -
 
 Build the optional Qt 6 Widgets and Network client with `-DASCII_ENGINE_BUILD_STUDIO=ON`.
 When building tests for Studio, Qt 6 Test is also required. This option defaults to OFF.
-The engine target keeps its existing dependencies.
+The engine builds independently of Qt.
 
 ```sh
 cmake --preset release -DASCII_ENGINE_BUILD_STUDIO=ON
@@ -52,9 +52,25 @@ cmake --build --preset release -j6
 ./build/release/ascii-engine --scene-preview --scene flow --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
 ```
 
-In a second terminal run `./build/release/ascii-studio --instance default`. The Studio connects to the existing preview. Select a scene in the library to switch immediately. Use the Rendering tab for font, color and playback controls, Scene parameters for package-defined controls, and Interaction for trigger and effect settings. The font field completes absolute paths. Confirm a file with Apply or Enter. The preview continues running after closing Studio.
+In a second terminal run `./build/release/ascii-studio --instance default`. Studio connects to the running preview or wallpaper. Select a scene in the library to switch immediately. Use the Rendering tab for font, color and playback controls, Scene parameters for package-defined controls, and Interaction for trigger and effect settings. The font field completes absolute paths. Confirm a file with Apply or Enter. The engine continues running after closing Studio.
 
-Use Refresh to pick up settings changed by keyboard or CLI. Studio reconnects after a transport interruption and refreshes after its own mutations. Shader editing and the live output stay in external files and the engine preview. See the [IPC protocol](docs/ipc-protocol.md).
+Use Refresh to pick up settings changed by keyboard or CLI. Studio reconnects after a transport interruption and refreshes after its own mutations. Edit shader files externally and view the result in the engine surface. See the [IPC protocol](docs/ipc-protocol.md).
+
+## Native Wayland wallpaper
+
+From the running Wayland session, list connector names and start the wallpaper on one output.
+
+```sh
+./build/release/ascii-engine --list-outputs
+./build/release/ascii-engine --wallpaper --output DP-1 --scene water \
+  --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
+```
+
+Use `--output NAME` when multiple named outputs are available. With exactly one named output, it is selected automatically. An unavailable name fails with an error. The compositor supplies logical dimensions, and the backend multiplies them by the integer output scale for the framebuffer. If the selected output is removed or Hyprland closes the layer, the wallpaper exits. Fractional scaling and multiple simultaneous outputs are future work.
+
+From a second terminal, run `./build/release/ascii-studio --instance default` or `./build/release/ascii-engine --ctl get-state`. The surface is click-through and has no keyboard shortcuts. Pointer effects are suspended in wallpaper mode. Scene animation such as ambient Water and Koi continues to run. Press Ctrl+C in the wallpaper terminal or send `kill -TERM PID` using the wallpaper process's PID to shut it down.
+
+Use `hyprctl layers` to find the `ascii-engine` background layer and `hyprctl clients` to inspect regular application windows. To check the visual result, show the desktop on the chosen output and open a window over the wallpaper. If another wallpaper such as `omarchy-background` occupies the same layer, either surface can obscure the other according to compositor stacking. For an unobstructed manual check, temporarily hide or stop the existing wallpaper with its own controls on that output, then restore it when finished.
 
 ## Planned features
 
@@ -65,9 +81,9 @@ Use Refresh to pick up settings changed by keyboard or CLI. Studio reconnects af
 
 ## Technical stack
 
-The build requires a C++23 compiler, CMake 3.25 or newer, Ninja, `pkg-config`, SDL3 3.2 or newer with CMake package files, an OpenGL ES development library with GLES3 headers and a `glesv2` pkg-config module, the FreeType development library, toml++ and JsonCpp, with their pkg-config modules. SDL3 provides the temporary preview backend and manages the context through EGL. The application links SDL3 and GLES directly and uses FreeType to rasterize the atlas.
+The build requires C and C++23 compilers, CMake 3.25 or newer, Ninja, `pkg-config`, SDL3 3.2 or newer with CMake package files, an OpenGL ES development library with GLES3 headers and a `glesv2` pkg-config module, the FreeType development library, toml++ and JsonCpp, with their pkg-config modules. SDL3 manages EGL for the preview. Native wallpaper uses the `wayland-client`, `wayland-egl` and `egl` development modules.
 
-The proposed rendering stack uses EGL and OpenGL ES 3.x with GLSL. Native Wayland client APIs and the wlr-layer-shell protocol are candidates for wallpaper integration. PipeWire and an FFT implementation are planned for audio, with Unix domain sockets proposed for IPC. See [Architecture](docs/architecture.md) for the rationale and validation criteria.
+The build also requires `wayland-scanner` and `wayland-protocols` with the installed stable xdg-shell XML. Bindings are generated in the build directory from that local XML and the [pinned layer-shell protocol](protocols/README.md). The build uses local dependencies. Wallpaper mode requires the compositor to advertise `zwlr_layer_shell_v1` and named `wl_output` objects at version 4. See [Architecture](docs/architecture.md) for lifecycle and frame scheduling.
 
 ## Build and run
 

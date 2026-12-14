@@ -142,3 +142,16 @@ Release on NVIDIA GeForce GTX 1660 SUPER, native Wayland, Flow scene, target 30 
 | Paused | Connected and idle | 0 | 0 | 0.0 |
 
 At this sampling resolution the connected idle Studio produced no engine wakeups and no measured CPU difference. The paused intervals recorded no additional CPU ticks. These are short idle measurements. Font rebuild latency and GPU execution time were outside this comparison.
+
+## Native Wayland wallpaper (TASK-011A)
+
+Release, Hyprland 0.57.2, GeForce GTX 1660 SUPER, NVIDIA 620.85.02, OpenGL ES 3.2. The test used one 1920 × 1080 logical and physical surface on HDMI-A-1 at scale 1, with Liberation Mono at 16 px. Existing omarchy-background layers remained active. Successful eglSwapBuffers calls were counted over 7-second samples. Process CPU is the percentage of one logical CPU measured from /proc process ticks. GPU time is the mean of available GL_EXT_disjoint_timer_query samples, covering the two draw passes up to presentation. The query excludes compositor work and swap time.
+
+| Scene and cap | Submissions | Submissions/s | Process CPU | GPU mean |
+| --- | ---: | ---: | ---: | ---: |
+| Flow, 30 FPS | 210 | 30.00 | 0.57% | 0.233 ms |
+| Flow, 60 FPS | 420 | 60.00 | 1.14% | 0.302 ms |
+| Koi Pond, 30 FPS | 210 | 30.00 | 0.57% | 0.274 ms |
+| Koi Pond, 60 FPS | 420 | 60.00 | 1.14% | 0.318 ms |
+
+A 5-second paused Flow sample submitted no buffers and accumulated no measurable process CPU ticks. After resume it reached 60 submissions/s. A separate run suppressed the native frame callback after one submission. Over 4 seconds it accumulated no measurable process CPU ticks and submitted no further buffers while still accepting scene, FPS, pause, resume and state requests. These rates describe engine submissions. Visible presentation of either background layer depends on compositor stacking.

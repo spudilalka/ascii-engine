@@ -1,12 +1,20 @@
 # Preliminary architecture
 
-The proposed rendering design is subject to experimental verification. The current preview has validated native Wayland window creation, an accelerated GLES context, grayscale atlas sampling, and buffer swaps on one development system. The GPU grid renderer has also been tested against a CPU pixel reference. The flow scene and its preview scheduler have also been verified on the development GPU. Native wallpaper protocol support remains a future milestone.
+The proposed rendering design is subject to experimental verification. The current preview has validated native Wayland window creation, an accelerated GLES context, grayscale atlas sampling, and buffer swaps on one development system. The GPU grid renderer has also been tested against a CPU pixel reference. The flow scene and its preview scheduler have also been verified on the development GPU. The native wallpaper backend presents the same scene renderer through EGL on a layer-shell background surface.
 
 ## Preview backend
 
-`src/preview.cpp` owns SDL initialization, the Wayland window, context creation, and event dispatch. SDL handles EGL and window presentation. `src/main.cpp` handles command-line options and calls the preview entry point, which exposes no SDL types. The future renderer can work with a current GLES context and framebuffer dimensions supplied by a platform backend. SDL-specific types and APIs stay in the temporary preview backend so a native layer-shell backend can provide those inputs later.
+`src/preview.cpp` owns SDL initialization, the Wayland window, context creation, and event dispatch. SDL handles EGL and window presentation. `src/main.cpp` handles command-line options and calls the preview entry point, which exposes no SDL types. SDL-specific window and input types stay in the preview backend. Both backends supply the current GLES context and framebuffer dimensions to the shared renderer.
 
 The preview requests double-buffered OpenGL ES 3.0 with no depth, stencil, or multisample buffers. It verifies the runtime API and version and rejects known software renderers. The static preview draws initially, then blocks in `SDL_WaitEvent` and draws on window changes or exposure. Each draw uses the framebuffer's current pixel size. Minimized or zero-area windows skip rendering, and an unsupported swap interval is reported as a warning.
+
+## Native wallpaper backend
+
+`src/wayland_wallpaper.cpp` binds named `wl_output` globals at version 4, the compositor, and layer-shell up to the version of the vendored protocol. It requests the background layer on the selected output with namespace `ascii-engine`, four anchors, a zero requested size, exclusive zone −1, keyboard interactivity disabled, and an empty input region. It commits without a buffer, acknowledges the compositor's configure, and opens a GLES 3 context through wayland-egl only after configure. It applies the integer buffer scale and submits the first frame at logical size × scale.
+
+A pending frame callback and the shared FPS deadline gate submissions. The main thread polls the Wayland connection, a signal descriptor, and the IPC event descriptor. It uses `wl_display_prepare_read`, flushes outgoing requests, then reads or cancels the prepared read and dispatches queued events. It waits indefinitely when paused without a dirty frame or when awaiting a compositor callback. IPC mutations still run while that callback is pending. Signal delivery through `signalfd` stops the loop on SIGINT or SIGTERM. Layer closure or removal of the selected output stops playback. Connection failure returns an error.
+
+The IPC server stops before the shared renderer releases GL objects. The backend then releases the EGL surface and context, the wayland-egl window, the frame callback and native surface objects, and the Wayland connection. The process owns one wallpaper surface and one output selection. It binds no seats, so pointer state remains empty and interaction settings stay available over IPC for compatible clients. Ambient scene animation still uses the shared clock.
 
 ## Glyph atlas
 
@@ -68,7 +76,7 @@ Switching away releases agent state. Selecting a package begins from the declare
 
 ## Runtime control
 
-RuntimeControl owns the scene catalog, current display settings and pointer configuration used by both the keyboard and IPC. FlowScene remains the owner of the active shader and parameter uniforms. SDL event processing delivers one IPC request at a time on the GLES thread. One socket worker converts newline-delimited JSON into bounded queued work and sends the completed response. State responses describe one render-thread snapshot. While idle, the worker sleeps in poll and paused SDL waits for events. See the [IPC protocol](ipc-protocol.md).
+RuntimeControl owns the scene catalog, current display settings and pointer configuration used by both the keyboard and IPC. FlowScene remains the owner of the active shader and parameter uniforms. SDL user events wake the preview. A semaphore eventfd wakes the wallpaper loop. Both deliver one IPC request at a time on the GLES thread. One socket worker converts newline-delimited JSON into bounded queued work and sends the completed response. State responses describe one render-thread snapshot. While idle, the worker sleeps in poll and paused SDL waits for events. See the [IPC protocol](ipc-protocol.md).
 
 The development scene and shared shader roots still point into the source tree. Future installation should place bundled resources at a stable data path and provide XDG discovery for user scene libraries while preserving explicit overrides.
 
@@ -76,17 +84,17 @@ The development scene and shared shader roots still point into the source tree. 
 
 The optional Studio target uses Qt Widgets for controls and QLocalSocket for asynchronous IPC. The engine owns the only renderer and has no Qt dependency. Studio keeps one request in flight, coalesces unsent edits, refreshes after mutations, and reconnects on transport loss. The parameter panel comes from scene metadata. Scene-scoped mutations carry the active ID and revision, so late requests cannot write a parameter on a different scene. Idle connected Studio sends no requests.
 
-Runtime font replacement creates and validates a candidate atlas and glyph renderer. When grid dimensions change, it stages a texture and complete framebuffer before swapping them into service. It then updates the scene program's cell and glyph-density uniforms and the window's grid geometry. The SDL window, context, scene program and simulation survive. Atlas preparation runs on the context thread, so expensive user-triggered changes can interrupt frame scheduling.
+Runtime font replacement creates and validates a candidate atlas and glyph renderer. When grid dimensions change, it stages a texture and complete framebuffer before swapping them into service. It then updates the scene program's cell and glyph-density uniforms and the surface's grid geometry. The platform surface, context, scene program and simulation survive. Atlas preparation runs on the context thread, so expensive user-triggered changes can interrupt frame scheduling.
 
-## Preview scheduling
+## Scene scheduling
 
 The animated loop uses a monotonic clock and absolute deadlines. It renders one due frame, advances the deadline by whole periods past its start time, and subtracts time spent drawing and swapping from the wait. Missed periods produce no catch-up batch. SDL waits for an event or the deadline rounded up to milliseconds. It handles at most 64 events before checking the clock again. Swap interval 1 remains requested. A blocking swap, the refresh rate, or compositor scheduling can reduce the achieved rate.
 
-Pausing freezes the last submitted time. An expose can draw the cached grid; a change in grid dimensions regenerates it at the frozen time. Resume continues from that sample. Hidden, minimized and zero-area drawables suspend submissions and timed waits. A sub-cell drawable can present its background on demand. The window system must report visibility changes: losing focus or being covered does not reliably signal invisibility on Wayland. A future native wallpaper backend can supply dimensions, active time and frame callbacks to the same two GLES passes.
+Pausing freezes the last submitted time. An expose can draw the cached grid; a change in grid dimensions regenerates it at the frozen time. Resume continues from that sample. Hidden, minimized and zero-area drawables suspend submissions and timed waits. A sub-cell drawable can present its background on demand. The window system must report visibility changes: losing focus or being covered does not reliably signal invisibility on Wayland. The native backend also gates these two GLES passes on its outstanding frame callback. A callback reflects compositor pacing, which can vary independently of visibility.
 
 ## Rendering and platform responsibilities
 
-The compositor-independent renderer should accept output dimensions, cell settings, and scene inputs. Keep Wayland objects, monitor discovery, surface lifecycle, and compositor frame callbacks in the platform backend. A preview window can validate rendering before wallpaper integration. Use frame callbacks and explicit dirty state to avoid unnecessary redraws when the scene is static.
+`ScenePlayer` owns the shared runtime, scene, frame schedule, and redraw state. Both backends drive the same scene pass and glyph pass and notify the player after successful presentation. Wayland objects, SDL events, drawable geometry, and buffer presentation belong to the platform backend.
 
 Possible scene inputs include elapsed time, pointer coordinates, audio spectrum, a palette, and user-defined parameters. The platform and audio sources should provide these inputs without making scene evaluation depend on Wayland or PipeWire. Test pointer delivery on wallpaper surfaces before relying on it for desktop-wide effects.
 
@@ -151,6 +159,6 @@ A single successful `hyprctl -j cursorpos` query verified a compositor-global po
 
 The local registry advertised wl_seat v9, layer-shell v5, relative-pointer v1, virtual-pointer v2 and Hyprland global-shortcuts, focus-grab and input-capture managers. Relative motion follows pointer focus. Virtual pointer creates synthetic events. A registered shortcut delivers its own activation, and dedicated capture/grab protocols have different delivery or permission requirements. None of those globals establishes passive access to another client's clicks.
 
-By protocol, a hit-testable exposed background-layer surface can receive pointer enter, motion and button transitions and derive holds from matched presses/releases. An overlapping input-accepting application receives the events over its region. A committed empty wl_surface input region makes the wallpaper click-through and ineligible for those pointer events even on its exposed pixels. These deductions concern normal hit testing and pointer focus; they have not been tested on a wallpaper surface in this milestone. [Wayland surface and pointer specification](https://wayland.freedesktop.org/docs/html/apa.html)
+By protocol, a hit-testable exposed background-layer surface can receive pointer enter, motion and button transitions and derive holds from matched presses/releases. An overlapping input-accepting application receives the events over its region. A committed empty wl_surface input region makes the wallpaper click-through and ineligible for those pointer events even on its exposed pixels. The native backend commits this empty region and disables keyboard interactivity. [Wayland surface and pointer specification](https://wayland.freedesktop.org/docs/html/apa.html)
 
 The installed Hyprland development headers declare compositor-side cancellable mouse move and button events in `src/event/EventBus.hpp`, and the button record includes button identity and pressed/released state in `src/devices/IPointer.hpp`. These are candidates for an explicitly enabled, version-matched compositor plugin which observes without consuming events. Header inspection verifies the interface, not plugin delivery under lock, grabs or other security boundaries. Start future integration with surface-local input; evaluate compositor assistance separately for covered-wallpaper effects.

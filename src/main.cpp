@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "preview.hpp"
+#include "wayland_wallpaper.hpp"
 #include "control/protocol.hpp"
 #include "scene/package.hpp"
 #include "project_info.hpp"
@@ -20,7 +21,7 @@ int optionError(std::string_view message, std::string_view option)
     return EXIT_FAILURE;
 }
 
-int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool sceneMode = false)
+int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool sceneMode = false, bool wallpaper = false)
 {
     PreviewOptions options{};
     options.fontPixels = gridMode || sceneMode ? defaultGridFontPixels : defaultFontPixels;
@@ -28,7 +29,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     std::optional<float> speed;
     std::optional<float> scale;
     InteractionConfig interaction;
-    std::string sceneId, sceneDir, ipcInstance;
+    std::string sceneId, sceneDir, ipcInstance, output;
     bool explicitInteraction = false;
     bool sizeSeen = false;
     std::optional<GridPattern> pattern;
@@ -43,7 +44,8 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
                                 key == "--foreground" || key == "--background"));
         const bool interactionOption = sceneMode && !smokeTest && isInteractionOption(key);
         bool packageOption = sceneMode && (key == "--scene" || key == "--scene-dir" || (!smokeTest && key == "--ipc"));
-        if (!packageOption && !interactionOption && !shared && !(gridMode && gridOption) &&
+        const bool outputOption = wallpaper && key == "--output";
+        if (!outputOption && !packageOption && !interactionOption && !shared && !(gridMode && gridOption) &&
             !(sceneMode && sceneOption)) {
             return optionError("Unknown or conflicting preview option", key);
         }
@@ -52,7 +54,11 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         }
         const std::string_view value{argv[i + 1]};
 
-        if (packageOption) {
+        if (outputOption) {
+            if (!output.empty()) return optionError("Repeated option", key);
+            if (value.empty()) return optionError("Expected a Wayland output name", key);
+            output = value;
+        } else if (packageOption) {
             auto& dest = key == "--scene" ? sceneId : key == "--scene-dir" ? sceneDir : ipcInstance;
             if(!dest.empty())return optionError("Repeated option",key);
             dest=value;
@@ -147,9 +153,10 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     }
 
     try {
+        if (wallpaper) return runWallpaper(options, output);
         return runPreview(smokeTest, &options);
     } catch (const std::exception& error) {
-        std::cerr << (sceneMode ? "Scene" : (gridMode ? "Grid" : "Atlas")) << " preview failed: " << error.what() << '\n';
+        std::cerr << (wallpaper ? "Wallpaper" : sceneMode ? "Scene preview" : gridMode ? "Grid preview" : "Atlas preview") << " failed: " << error.what() << '\n';
         return EXIT_FAILURE;
     }
 }
@@ -166,6 +173,16 @@ int main(int argc, char* argv[])
     if (option == "--ctl") return ascii_engine::ipc::runClient(argc, argv);
     if (option == "--atlas-preview" || option == "--atlas-smoke-test") {
         return runFontPreview(argc, argv, option == "--atlas-smoke-test", false);
+    }
+    if (option == "--wallpaper")
+        return runFontPreview(argc, argv, false, false, true, true);
+    if (option == "--list-outputs") {
+        if (argc != 2) return optionError("Unexpected extra argument", argv[2]);
+        try { return listWaylandOutputs(); }
+        catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return EXIT_FAILURE;
+        }
     }
     if (option == "--scene-preview" || option == "--scene-smoke-test") {
         return runFontPreview(argc, argv, option == "--scene-smoke-test", false, true);
@@ -203,8 +220,10 @@ int main(int argc, char* argv[])
                "                    [--speed SPEED] [--scale SCALE] [--foreground RRGGBB] [--background "
                "RRGGBB]\n"
                "       ascii-engine --scene-smoke-test --font PATH [--font-size PIXELS] [--fps FPS]\n"
+               "       ascii-engine --list-outputs\n"
+               "       ascii-engine --wallpaper [--output NAME] --font PATH [scene preview options]\n"
                "       ascii-engine --ctl [--instance NAME] COMMAND [ARGS]\n"
-               "  Add --ipc NAME to a scene preview to enable local control.\n"
+               "  Add --ipc NAME to a scene preview or wallpaper to enable local control.\n"
                "  --list-scenes [--scene-dir PATH]; scene preview accepts --scene ID and --scene-dir "
                "PATH.\n"
                "  PgUp/PgDn switch, F5 reloads, F6 rescans; Tab selects a parameter, -/= adjusts, Home "

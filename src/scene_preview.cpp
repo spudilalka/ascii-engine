@@ -1,7 +1,5 @@
 #include "scene_preview.hpp"
-#include "control/runtime.hpp"
-#include "control/socket.hpp"
-#include "render/gl_error.hpp"
+#include "scene_player.hpp"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -13,7 +11,6 @@ namespace ascii_engine {
 namespace {
 
 struct WindowState {
-    bool redraw = true;
     bool geometryChanged = true;
     bool drawable{};
     int width{};
@@ -96,7 +93,6 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
             interaction.cancelInput();
         }
         state.geometryChanged = true;
-        state.redraw = true;
         break;
     default:
         break;
@@ -155,156 +151,78 @@ bool commandKey(SDL_Keycode key, RuntimeControl& runtime)
 
 int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions& options, bool smokeTest)
 {
-    using Clock = FrameSchedule::Clock;
+    using Clock = ScenePlayer::Clock;
     using namespace std::chrono;
-    FlowScene scene;
-    const auto& settings = *options.scene;
-    RuntimeControl runtime(scene, settings, options.sceneColors);
-    runtime.initialize(atlas);
-    atlas = {};
-    runtime.font = fs::absolute(options.fontPath).string();
-    runtime.fontSize = options.fontPixels;
+    ScenePlayer player(atlas, options);
+    auto& runtime = player.runtime;
     auto& interaction = runtime.interaction;
-    std::unique_ptr<ipc::Server> server;
-    Uint32 wakeEvent{};
-    if (!settings.ipcInstance.empty()) {
-        wakeEvent = SDL_RegisterEvents(1);
-        if (!wakeEvent)
-            throw std::runtime_error(SDL_GetError());
-        const auto path = ipc::endpoint(settings.ipcInstance, true);
-        server = std::make_unique<ipc::Server>(path, [wakeEvent] {
-            SDL_Event event{};
-            event.type = wakeEvent;
-            return SDL_PushEvent(&event);
-        });
-        std::cout << "IPC socket " << path << std::endl;
-    }
-    std::cout << "Scene: " << scene.active().id << ", target " << settings.fps << " FPS, speed "
-              << settings.speed << ", scale " << settings.scale << '\n';
+    const Uint32 wakeEvent = options.scene->ipcInstance.empty() ? 0 : SDL_RegisterEvents(1);
+    if (!wakeEvent && !options.scene->ipcInstance.empty())
+        throw std::runtime_error(SDL_GetError());
+    auto server = openSceneServer(options, [wakeEvent] {
+        SDL_Event event{};
+        event.type = wakeEvent;
+        return SDL_PushEvent(&event);
+    });
 
     WindowState state;
-    bool gridDirty = true;
-    Interaction lastPresented = interaction;
-    InteractionFrame visible;
-    visible.preset = interaction.config.preset;
     const auto start = Clock::now();
-    int scheduledFps = runtime.fps;
-    FrameSchedule schedule(scheduledFps, start);
-    auto lastSample = start;
     int smokeFrames = 0;
-    bool reported = false;
     while (true) {
         if (state.geometryChanged) {
-            const int cellWidth = runtime.cellWidth;
-            const int cellHeight = runtime.cellHeight;
-            if (!SDL_GetWindowSizeInPixels(window, &state.width, &state.height)) {
-                std::cerr << "Querying scene drawable size: " << SDL_GetError() << '\n';
-                return EXIT_FAILURE;
-            }
+            int lw{}, lh{};
+            if (!SDL_GetWindowSizeInPixels(window, &state.width, &state.height) ||
+                !SDL_GetWindowSize(window, &lw, &lh))
+                throw std::runtime_error(SDL_GetError());
             state.drawable = !(SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
                              state.width > 0 && state.height > 0;
-            const auto newSize = completeCells(state.width, state.height, cellWidth, cellHeight);
-            if (newSize != state.size)
-                scene.discardAgentInput();
-            state.size = newSize;
-            int lw{}, lh{};
-            if (!SDL_GetWindowSize(window, &lw, &lh))
-                return EXIT_FAILURE;
-            state.geometry = {lw,
-                              lh,
-                              state.width,
-                              state.height,
-                              state.size.columns * cellWidth,
-                              state.size.rows * cellHeight};
+            player.resize(state.width, state.height, state.drawable);
+            state.size = runtime.grid;
+            state.geometry = {lw, lh, state.width, state.height, state.size.columns * runtime.cellWidth,
+                              state.size.rows * runtime.cellHeight};
             state.suspended = !state.drawable;
-            state.refreshPointer = true;
-            if (!state.drawable || state.size == GridSize{}) {
-                const auto config = interaction.config;
-                interaction = lastPresented;
-                interaction.config = config;
-                interaction.cancelInput();
-                scene.discardAgentInput();
-            }
-            runtime.width = state.width;
-            runtime.height = state.height;
-            runtime.grid = state.size;
             state.geometryChanged = false;
+            state.refreshPointer = true;
         }
-
+        player.sync();
         const auto now = Clock::now();
-        if (runtime.fps != scheduledFps) {
-            scheduledFps = runtime.fps;
-            schedule.setFps(scheduledFps, now);
-        }
-        const bool animate = state.drawable && state.size != GridSize{} && !runtime.paused;
-        if (smokeTest && (!animate || now - start > seconds{5})) {
-            std::cerr << "Scene smoke test needs a drawable grid and three frames within five seconds.\n";
-            return EXIT_FAILURE;
-        }
-        // Hold the last displayed sample when pausing or losing the drawable.
-        schedule.setRunning(animate, animate ? now : lastSample);
-        if (state.drawable && (animate || state.redraw) && now >= schedule.deadline()) {
-            const double seconds = schedule.seconds(now);
-            if (animate) {
-                if (state.refreshPointer) {
-                    float x{}, y{};
-                    if (SDL_GetMouseFocus() == window) {
-                        SDL_GetMouseState(&x, &y);
-                        interaction.pointer(state.geometry.map({x, y}), seconds, false);
-                    } else
-                        interaction.cancelInput();
-                    state.refreshPointer = false;
-                }
-                visible = interaction.frame(seconds);
+        if (smokeTest && (!player.running() || now - start > seconds{5}))
+            throw std::runtime_error("Scene smoke test needs a drawable grid and three frames within five seconds");
+        if (player.wantsFrame() && now >= player.deadline()) {
+            if (player.running() && state.refreshPointer) {
+                float x{}, y{};
+                if (SDL_GetMouseFocus() == window) {
+                    SDL_GetMouseState(&x, &y);
+                    interaction.pointer(state.geometry.map({x, y}), player.secondsAt(now), false);
+                } else
+                    interaction.cancelInput();
+                state.refreshPointer = false;
             }
-            const double t = runtime.sceneTime(seconds);
-            if ((animate || gridDirty || scene.grid().size != state.size) &&
-                !scene.generate(state.size, t, visible, interaction.config, seconds)) {
-                return EXIT_FAILURE;
-            }
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            runtime.glyphRenderer().draw(state.width, state.height, runtime.colors, scene.grid());
-            if (!checkGlError("Drawing animated glyphs") || !SDL_GL_SwapWindow(window)) {
-                std::cerr << "Scene presentation failed: " << SDL_GetError() << '\n';
-                return EXIT_FAILURE;
-            }
-            if (!reported && state.size != GridSize{}) {
-                std::cout << "Scene framebuffer complete: GL_R8UI " << state.size.columns << 'x'
-                          << state.size.rows << ", " << *gridByteCount(state.size) << " bytes, output "
-                          << state.width << 'x' << state.height << " pixels\n"
-                          << std::flush;
-                reported = true;
-            }
+            player.draw(now);
+            if (!SDL_GL_SwapWindow(window))
+                throw std::runtime_error(SDL_GetError());
+            player.presented();
             if (smokeTest && ++smokeFrames == 3) {
                 std::cout << "Scene smoke test: presented three frames at different times.\n";
                 return EXIT_SUCCESS;
             }
-            if (animate)
-                lastPresented = interaction;
-            runtime.sampleSeconds = seconds;
-            lastSample = now;
-            schedule.submitted(now);
-            state.redraw = false;
-            gridDirty = false;
         }
 
         SDL_Event event;
         bool received;
-        if (state.drawable && (animate || state.redraw)) {
-            const auto wait = ceil<milliseconds>(schedule.deadline() - Clock::now()).count();
+        if (player.wantsFrame()) {
+            const auto wait = ceil<milliseconds>(player.deadline() - Clock::now()).count();
             received = SDL_WaitEventTimeout(&event, static_cast<int>(std::max<std::int64_t>(0, wait)));
         } else {
             received = SDL_WaitEvent(&event);
-            if (!received) {
-                std::cerr << "Waiting for scene window: " << SDL_GetError() << '\n';
-                return EXIT_FAILURE;
-            }
+            if (!received)
+                throw std::runtime_error(SDL_GetError());
         }
         for (int n = 0; received && n < 64; ++n) {
             const bool wasPaused = runtime.paused;
             bool handled = false;
             if (server && event.type == wakeEvent) {
-                server->dispatchOne([&](const Json::Value& request) { return runtime.request(request); });
+                player.dispatch(*server);
                 handled = true;
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 try {
@@ -314,37 +232,14 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                     handled = true;
                 }
             }
-            if (!handled && !handleEvent(event, state, interaction, schedule.seconds(Clock::now()),
-                                         runtime.paused, scene))
+            if (!handled && !handleEvent(event, state, interaction, player.seconds(), runtime.paused, player.scene))
                 return smokeTest ? EXIT_FAILURE : EXIT_SUCCESS;
-            if (runtime.resetInput) {
-                visible = interaction.frame(runtime.sampleSeconds);
-                lastPresented = interaction;
-                state.refreshPointer = true;
-                runtime.resetInput = false;
-            }
-            if (runtime.fontChanged) {
+            if (runtime.fontChanged)
                 state.geometryChanged = true;
-                runtime.fontChanged = false;
-            }
-            if (runtime.dirty) {
-                state.redraw = gridDirty = true;
-                runtime.dirty = false;
-            }
-            if ((!wasPaused && runtime.paused) || state.suspended) {
-                // Keep control settings while restoring the last visible simulation.
-                const auto config = interaction.config;
-                interaction = lastPresented;
-                interaction.config = config;
-                interaction.cancelInput();
-                scene.discardAgentInput();
-            }
-            if (wasPaused != runtime.paused)
+            if (runtime.resetInput || wasPaused != runtime.paused)
                 state.refreshPointer = true;
-            if (handled)
-                break; // Bound expensive commands between scheduling checks.
-            if (state.geometryChanged)
-                break; // Map subsequent events using the new pixel size.
+            if (handled || state.geometryChanged)
+                break;
             received = n < 63 && SDL_PollEvent(&event);
         }
     }

@@ -22,6 +22,9 @@ public:
     bool dirty{}, resetInput{};
     int width{}, height{}, cellWidth{}, cellHeight{};
     GridSize grid;
+    std::string backend = "sdl-preview", output;
+    int logicalWidth{}, logicalHeight{}, bufferScale{};
+    bool pointerAvailable = true;
     std::string font;
     int fontSize{};
     double sampleSeconds{};

@@ -1,9 +1,34 @@
 cmake_minimum_required(VERSION 3.25)
-project(ascii-engine VERSION 0.1.0 LANGUAGES CXX)
+project(ascii-engine VERSION 0.1.0 LANGUAGES C CXX)
 
 find_package(SDL3 3.2 CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLES REQUIRED IMPORTED_TARGET glesv2)
+pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client wayland-egl)
+pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
+pkg_get_variable(WAYLAND_PROTOCOL_ROOT wayland-protocols pkgdatadir)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+set(LAYER_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
+set(XDG_SHELL_XML "${WAYLAND_PROTOCOL_ROOT}/stable/xdg-shell/xdg-shell.xml")
+foreach(protocol IN ITEMS LAYER_SHELL_XML XDG_SHELL_XML)
+    if(NOT EXISTS "${${protocol}}")
+        message(FATAL_ERROR "Required Wayland protocol XML missing: ${${protocol}}")
+    endif()
+endforeach()
+set(PROTOCOL_DIR "${CMAKE_CURRENT_BINARY_DIR}/protocols")
+file(MAKE_DIRECTORY "${PROTOCOL_DIR}")
+add_custom_command(
+    OUTPUT "${PROTOCOL_DIR}/wlr-layer-shell-client.h" "${PROTOCOL_DIR}/wlr-layer-shell.c"
+    COMMAND "${CMAKE_COMMAND}" "-DSCANNER=${WAYLAND_SCANNER}" "-DXML=${LAYER_SHELL_XML}"
+            "-DOUTPUT=${PROTOCOL_DIR}/wlr-layer-shell-client.h"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/protocols/scanner-header.cmake"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${LAYER_SHELL_XML}" "${PROTOCOL_DIR}/wlr-layer-shell.c"
+    DEPENDS "${LAYER_SHELL_XML}" protocols/scanner-header.cmake VERBATIM)
+# Layer shell refers to xdg_popup_interface even though wallpaper never creates a popup.
+add_custom_command(OUTPUT "${PROTOCOL_DIR}/xdg-shell.c"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${PROTOCOL_DIR}/xdg-shell.c"
+    DEPENDS "${XDG_SHELL_XML}" VERBATIM)
 find_package(Freetype REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(JSONCPP REQUIRED IMPORTED_TARGET jsoncpp)
@@ -41,6 +66,7 @@ add_library(ascii-render STATIC
     src/render/ascii_grid_renderer.cpp
     src/render/atlas_preview.cpp
     src/render/glyph_texture.cpp
+    src/render/graphics_context.cpp
     src/scene/flow_scene.cpp
     src/render/shader_program.cpp
 )
@@ -52,8 +78,12 @@ target_include_directories(ascii-ipc PUBLIC src)
 target_link_libraries(ascii-ipc PUBLIC PkgConfig::JSONCPP PRIVATE Threads::Threads)
 configure_ascii_target(ascii-ipc)
 
-add_executable(ascii-engine src/main.cpp src/preview.cpp src/scene_preview.cpp src/control/runtime.cpp)
-target_link_libraries(ascii-engine PRIVATE SDL3::SDL3 ascii-render ascii-glyph-atlas ascii-ipc)
+add_executable(ascii-engine src/main.cpp src/preview.cpp src/scene_preview.cpp src/scene_player.cpp
+    src/wayland_wallpaper.cpp src/control/runtime.cpp
+    "${PROTOCOL_DIR}/wlr-layer-shell-client.h" "${PROTOCOL_DIR}/wlr-layer-shell.c" "${PROTOCOL_DIR}/xdg-shell.c")
+target_include_directories(ascii-engine PRIVATE "${PROTOCOL_DIR}")
+target_link_libraries(ascii-engine PRIVATE SDL3::SDL3 ascii-render ascii-glyph-atlas ascii-ipc
+    PkgConfig::WAYLAND PkgConfig::EGL Threads::Threads)
 configure_ascii_target(ascii-engine)
 
 configure_file(src/project_info.hpp.in generated/project_info.hpp @ONLY)
@@ -83,6 +113,12 @@ if(BUILD_TESTING)
         add_test(NAME studio-ui COMMAND ascii-studio-tests transport dynamicForm)
         set_tests_properties(studio-ui PROPERTIES LABELS cpu TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;DISPLAY=;WAYLAND_DISPLAY=")
     endif()
+    add_executable(wallpaper-geometry-tests tests/wallpaper_geometry_tests.cpp)
+    target_include_directories(wallpaper-geometry-tests PRIVATE src)
+    configure_ascii_target(wallpaper-geometry-tests)
+    add_test(NAME wallpaper-geometry COMMAND wallpaper-geometry-tests)
+    set_tests_properties(wallpaper-geometry PROPERTIES LABELS cpu)
+
     set(ASCII_ENGINE_TEST_FONT "" CACHE FILEPATH "Installed scalable monospace font for CPU atlas tests")
     add_executable(glyph-atlas-tests tests/glyph_atlas_tests.cpp)
     target_link_libraries(glyph-atlas-tests PRIVATE ascii-glyph-atlas Freetype::Freetype)

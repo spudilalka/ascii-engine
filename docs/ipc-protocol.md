@@ -1,6 +1,6 @@
 # Local runtime control protocol v1
 
-Start a Wayland scene preview with `--ipc NAME`. For example:
+Start a Wayland scene preview or native wallpaper with `--ipc NAME`. Both use the same socket and commands.
 
 ```sh
 ascii-engine --scene-preview --scene flow --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
@@ -67,6 +67,9 @@ Interaction names `hover`, `move`, `click`, `hold` and `release` take JSON boole
 - `parameters` in manifest order with ID, label, description, type, default and current value, plus bounds and step for numbers.
 - `foreground`, `background`, `font` (path, requested size, actual cell width and height), `framebuffer` and `grid`.
 - `fps`, `speed`, `paused`, `interaction` (effective profile, trigger flags, numeric settings), and `capabilities`.
+- `backend` (`sdl-preview` or `wayland-wallpaper`), `output` (connector name for wallpaper, null for preview) and `surface` (logical `width`, `height` and integer `bufferScale` for wallpaper, null for preview). `framebuffer` reports pixels in both modes.
+
+`capabilities.pointerAvailable` is false on wallpaper. Interaction configuration remains readable and writable, and pointer-triggered effects stay suspended in that mode.
 
 ASCII Studio builds library entries and typed controls from these fields. Interaction `definitions` supplies ID, label, type, default, bounds and step beside the existing `settings` map. The Qt client sends the expected scene ID and revision with parameter edits and resets. The revision changes on switches and successful reloads. The engine rejects stale edits with `stale_scene`. Refresh requests a fresh snapshot after outside changes. The protocol uses request/response without subscriptions.
 
@@ -74,6 +77,6 @@ Font replacement stages a CPU atlas, glyph renderer and any dependent grid textu
 
 ## Scheduling and limits
 
-One worker blocks in `poll` on the listener, clients and a completion descriptor. It admits at most eight clients and four pending commands, with one admitted request per client. A request line is limited to 8 KiB and a reply to 256 KiB. Clients that stop consuming work retain a bounded connection slot. Excess pending work receives a busy response. SDL user events wake the render thread for admitted commands. A failed wake rejects the command. The render thread executes at most one command between deadline checks. The worker handles partial writes and never calls OpenGL. Queue locks are released before executing commands or serializing runtime state.
+One worker blocks in `poll` on the listener, clients and a completion descriptor. It admits at most eight clients and four pending commands, with one admitted request per client. A request line is limited to 8 KiB and a reply to 256 KiB. Clients that stop consuming work retain a bounded connection slot. Excess pending work receives a busy response. SDL user events wake the preview for admitted commands. A semaphore eventfd wakes the wallpaper loop even while its frame callback is pending. A failed wake rejects the command. The render thread executes at most one command between deadline checks. The worker handles partial writes and never calls OpenGL. Queue locks are released before executing commands or serializing runtime state.
 
-A paused scene can present an on-demand redraw after a visual change. Frame rate changes reset the submission deadline without resetting active time, and speed changes pivot at the last submitted sample. Scene switches and reloads may synchronously compile on the graphics thread and delay frames. On a failed candidate the current program remains available. Uniform changes reuse the program, FBO, textures and atlas. The rendering loop performs no socket operations or IPC polling.
+A paused scene can present an on-demand redraw after a visual change. In wallpaper mode, redraws wait for any outstanding Wayland frame callback. Frame rate changes reset the submission deadline without resetting active time, and speed changes pivot at the last submitted sample. Scene switches and reloads may synchronously compile on the graphics thread and delay frames. On a failed candidate the current program remains available. Uniform changes reuse the program, FBO, textures and atlas. The rendering loop leaves IPC socket operations to the worker and waits for command wakeups.

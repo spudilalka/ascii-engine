@@ -348,6 +348,10 @@ Json::Value RuntimeControl::request(const Json::Value& request)
                                                    {"size", fontSize},
                                                    {"cellWidth", cellWidth},
                                                    {"cellHeight", cellHeight}})},
+                                  {"backend", backend},
+                                  {"output", output.empty() ? Json::Value{} : Json::Value(output)},
+                                  {"surface", object({{"width", logicalWidth}, {"height", logicalHeight},
+                                                      {"bufferScale", bufferScale > 0 ? Json::Value(bufferScale) : Json::Value{}}})},
                                   {"framebuffer", object({{"width", width}, {"height", height}})},
                                   {"grid", object({{"columns", grid.columns}, {"rows", grid.rows}})},
                                   {"capabilities", object({{"sceneSwitch", true},
@@ -355,7 +359,7 @@ Json::Value RuntimeControl::request(const Json::Value& request)
                                                            {"liveParameters", true},
                                                            {"runtimeFontSize", true},
                                                            {"runtimeFontFile", true},
-                                                           {"interactionSettings", true}})}}));
+                                                           {"interactionSettings", true}, {"pointerAvailable", pointerAvailable}})}}));
         }
         if (command == "set-scene") {
             expect({"id"});

@@ -8,10 +8,10 @@
 6. **Mouse interaction — complete for preview.** Water and Flow combine window-local pointer bindings and analytical impulses. Wallpaper input capabilities and compositor-specific constraints are documented in the architecture.
 7. **External scene packages — complete.** Discover TOML packages, switch or reload GLSL transactionally, and update typed parameters live.
 8. **Comprehensive performance and power benchmarking — deferred.** Establish reproducible GPU, CPU, power, memory and frame pacing baselines. Continue regression measurements at each milestone.
-9. **Native Wayland wallpaper integration.** Validate background-layer surfaces and compositor pacing where the protocol is available.
+9. **Native Wayland wallpaper integration — complete for one selected output (TASK-011A).** Present shared scenes on a click-through layer-shell background and control them through IPC and Studio. Multi-output rendering and global pointer input remain separate milestones.
 10. **Audio input and FFT.** Capture audio and expose spectrum data to scenes while measuring latency and CPU use.
-11. **IPC and external controls — complete for preview (TASK-008).** Enable local, same-user scene and rendering controls, plus typed state snapshots for ASCII Studio.
+11. **IPC and external controls — complete (TASK-008), used by preview and wallpaper.** Enable local, same-user scene and rendering controls, plus typed state snapshots for ASCII Studio.
 12. **Multi-monitor support.** Validate per-output sizing, scaling, timing, and monitor hotplug.
-13. **ASCII Studio — complete for preview (TASK-010).** The optional Qt Widgets client controls the running engine and builds parameter forms from its metadata. Font changes are transactional.
+13. **ASCII Studio — complete (TASK-010), used by preview and wallpaper.** The optional Qt Widgets client controls the running engine and builds parameter forms from its metadata. Font changes are transactional.
 
 - **TASK-009 — Stateful scenes and Koi Pond — complete.** The optional bounded CPU agent capability powers a procedural ASCII fish scene. Maintain the stateless GLSL path and collect simulation and rendering baselines.
