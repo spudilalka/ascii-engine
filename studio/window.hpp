@@ -71,7 +71,9 @@ private:
     QCheckBox* pause_;
     QPushButton *fontApply_, *foregroundButton_, *backgroundButton_;
     ParameterForm *parameters_, *effects_;
-    QComboBox* profile_;
+    QComboBox *profile_, *wallpaperInput_;
+    QWidget* wallpaperInputControls_;
+    QLabel* wallpaperInputHint_;
     QMap<QString, QCheckBox*> triggers_;
 };
 

@@ -289,6 +289,22 @@ Window::Window(const QString& instance)
 
     auto* interaction = new QWidget;
     auto* interactionLayout = new QVBoxLayout(interaction);
+    wallpaperInputControls_ = new QWidget;
+    auto* inputLayout = new QFormLayout(wallpaperInputControls_);
+    inputLayout->setContentsMargins(0, 0, 0, 0);
+    wallpaperInput_ = new QComboBox;
+    wallpaperInput_->setObjectName("wallpaperInput");
+    inputLayout->addRow(tr("Wallpaper input"), wallpaperInput_);
+    wallpaperInputHint_ = label();
+    wallpaperInputHint_->setObjectName("wallpaperInputHint");
+    wallpaperInputHint_->setWordWrap(true);
+    inputLayout->addRow(wallpaperInputHint_);
+    wallpaperInputControls_->hide();
+    interactionLayout->addWidget(wallpaperInputControls_);
+    connect(wallpaperInput_, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+        stage("wallpaperInput", "set-wallpaper-input", {{"value", wallpaperInput_->itemData(index).toString()}});
+    });
+
     auto* profileForm = new QFormLayout;
     profile_ = new QComboBox;
     profile_->setObjectName("interactionPreset");
@@ -565,6 +581,29 @@ void Window::present(const QJsonObject& state)
         pause_->setChecked(paused);
     }
     parameters_->present(state.value("parameters").toArray());
+    const auto input = state.value("wallpaperInput").toObject();
+    wallpaperInputControls_->setVisible(!input.isEmpty());
+    if (!input.isEmpty()) {
+        const QSignalBlocker block(wallpaperInput_);
+        wallpaperInput_->clear();
+        for (const auto& item : input.value("available").toArray()) {
+            const auto mode = item.toString();
+            if (mode == "none")
+                wallpaperInput_->addItem(tr("None (click-through)"), mode);
+            else if (mode == "surface")
+                wallpaperInput_->addItem(tr("Exposed wallpaper"), mode);
+            else if (mode == "hyprland")
+                wallpaperInput_->addItem(tr("Hyprland cursor"), mode);
+        }
+        const auto mode = input.value("mode").toString();
+        wallpaperInput_->setCurrentIndex(wallpaperInput_->findData(mode));
+        if (mode == "surface")
+            wallpaperInputHint_->setText(tr("Exposed wallpaper receives motion and buttons. Windows and panels keep their input."));
+        else if (mode == "hyprland")
+            wallpaperInputHint_->setText(tr("Cursor position and movement across monitors. Click-through stays on. Press, hold and release effects are inactive."));
+        else
+            wallpaperInputHint_->setText(tr("Click-through is on. Pointer effects are inactive."));
+    }
     const auto interaction = state.value("interaction").toObject();
     profile_->setVisible(interaction.contains("preset"));
     profile_->setCurrentIndex(profile_->findData(interaction.value("preset").toString()));

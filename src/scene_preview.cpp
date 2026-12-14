@@ -34,10 +34,9 @@ std::optional<Button> mouseButton(Uint8 value)
         return {};
     }
 }
-bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& interaction, double seconds,
-                 bool paused, FlowScene& scene)
+bool handleEvent(const SDL_Event& event, WindowState& state, ScenePlayer& player)
 {
-    const bool accepting = state.drawable && !paused && !state.suspended && state.size != GridSize{};
+    const bool accepting = !state.suspended && player.acceptsPointer();
     switch (event.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -48,8 +47,7 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         state.refreshPointer = false;
-        interaction.cancelInput();
-        scene.discardAgentInput();
+        player.leavePointer(true);
         break;
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -60,19 +58,12 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
         const Point logical =
             moving ? Point{event.motion.x, event.motion.y} : Point{event.button.x, event.button.y};
         const auto pixel = state.geometry.map(logical);
-        interaction.pointer(pixel, seconds, moving);
-        if (moving && pixel && interaction.config.preset != Preset::None &&
-            interaction.config.enabled[Movement])
-            scene.agentInput(AgentInput::Motion, *pixel, state.size, seconds);
-        if (!moving) {
-            const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-            if (auto button = mouseButton(event.button.button)) {
-                const bool triggered = interaction.button(*button, down, seconds);
-                if (triggered && down && pixel && *button != Button::Middle)
-                    scene.agentInput(*button == Button::Left ? AgentInput::Feed : AgentInput::Panic, *pixel,
-                                     state.size, seconds);
-            }
-        }
+        if (moving)
+            player.pointer(pixel, true);
+        else if (auto button = mouseButton(event.button.button))
+            player.button(pixel, *button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        else
+            player.pointer(pixel, false);
         break;
     }
     case SDL_EVENT_KEY_DOWN:
@@ -90,7 +81,7 @@ bool handleEvent(const SDL_Event& event, WindowState& state, Interaction& intera
     case SDL_EVENT_WINDOW_HIDDEN:
         if (event.type == SDL_EVENT_WINDOW_MINIMIZED || event.type == SDL_EVENT_WINDOW_HIDDEN) {
             state.suspended = true;
-            interaction.cancelInput();
+            player.leavePointer();
         }
         state.geometryChanged = true;
         break;
@@ -197,7 +188,7 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                     SDL_GetMouseState(&x, &y);
                     interaction.pointer(state.geometry.map({x, y}), player.secondsAt(now), false);
                 } else
-                    interaction.cancelInput();
+                    player.leavePointer();
                 state.refreshPointer = false;
             }
             player.draw(now);
@@ -236,7 +227,7 @@ int runScenePreview(SDL_Window* window, GlyphAtlas& atlas, const PreviewOptions&
                     handled = true;
                 }
             }
-            if (!handled && !handleEvent(event, state, interaction, player.seconds(), runtime.paused, scene))
+            if (!handled && !handleEvent(event, state, player))
                 return smokeTest ? EXIT_FAILURE : EXIT_SUCCESS;
             if (runtime.fontRevision != fontRevision)
                 state.geometryChanged = true;

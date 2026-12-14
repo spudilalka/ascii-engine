@@ -54,6 +54,7 @@ Errors include `invalid_request`, `version`, `too_large`, `busy`, `unavailable`,
 | set-font-size | value (integer 1–256) | PIXELS |
 | set-foreground, set-background | value (six RGB hex digits) | RRGGBB |
 | set-interaction | name (string), value (typed as below) | NAME VALUE |
+| set-wallpaper-input | value (`none`, `surface` or `hyprland`) | MODE |
 | pause, resume | {} | none |
 
 Interaction names `hover`, `move`, `click`, `hold` and `release` take JSON booleans. The CLI also accepts `on` and `off`. `preset` takes `none`, `flow` or `water` and changes interaction for the current package. `set-scene` selects the package and restores its default profile. Numeric settings use the scene preview CLI names without `--`, such as `mouse-strength`, `motion-interval` and `ripple-damping`. They have the same ranges.
@@ -70,7 +71,7 @@ Interaction names `hover`, `move`, `click`, `hold` and `release` take JSON boole
 - `backend` (`sdl-preview` or `wayland-wallpaper`). Wallpaper includes `outputMode` (`explicit` or `all`) and an `outputs` array sorted by connector name. Each entry has `name`, `connected`, `rendering`, `surface` (logical `width`, `height` and integer `bufferScale`), `framebuffer` (pixel `width` and `height`), and `grid` (`columns` and `rows`). `rendering` means the output has a drawable surface and can submit when scheduled. It stays true when paused or waiting for a frame callback.
 - An explicitly selected connector remains in `outputs` with `connected: false` while disconnected. All-outputs mode reports current named outputs. For older clients, top-level `output`, `surface`, `framebuffer` and `grid` describe the first connected wallpaper output. With none connected, `output` is null and the dimensions are zero. SDL retains its existing framebuffer and grid fields and an empty `outputs` list.
 
-`capabilities.pointerAvailable` is false on wallpaper. Interaction configuration remains readable and writable, and pointer-triggered effects stay suspended in that mode.
+Wallpaper state includes `wallpaperInput` with `mode`, `available` mode names, `position` and `buttons` capabilities, and `online` for the current seat or cursor source. `capabilities.pointerAvailable` indicates whether the selected mode provides pointer input. `online` may be false while the Hyprland source is idle or its socket is unavailable. The `none` default is click-through and suspends pointer effects. `surface` receives hover, motion and button transitions on the exposed wallpaper. `hyprland` stays click-through and supplies only position and movement. Interaction toggles and parameters remain writable in every mode. SDL preview keeps its window-local pointer behavior. The mode command returns `unavailable` if Hyprland IPC/layout discovery is unsupported and `unknown_command` in SDL preview.
 
 ASCII Studio builds library entries and typed controls from these fields. Interaction `definitions` supplies ID, label, type, default, bounds and step beside the existing `settings` map. The Qt client sends the expected scene ID and revision with parameter edits and resets. The revision changes on switches and successful reloads. The engine rejects stale edits with `stale_scene`. Refresh requests a fresh snapshot after outside changes. The protocol uses request/response without subscriptions. Refresh in Studio to read output changes.
 

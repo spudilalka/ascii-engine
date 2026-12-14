@@ -50,7 +50,11 @@ public:
     }
     bool generate(Target& target, GridSize size, double sceneSeconds, const InteractionFrame& input,
                   const InteractionConfig& config, double activeSeconds);
-    void agentInput(AgentInput kind, Point pixel, GridSize size, double seconds);
+    void agentInput(AgentInput kind, Point pixel, GridSize size, double seconds)
+    {
+        agentInput(defaultTarget_, kind, pixel, size, seconds);
+    }
+    void agentInput(Target& target, AgentInput kind, Point pixel, GridSize size, double seconds);
     void discardAgentInput() { defaultTarget_.discardAgentInput(); }
     const Agents* agents() const { return defaultTarget_.agents_ ? &*defaultTarget_.agents_ : nullptr; }
     GridTextureView grid() const { return defaultTarget_.grid(); }

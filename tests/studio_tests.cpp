@@ -2,6 +2,7 @@
 #include "window.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QColorDialog>
 #include <QDir>
 #include <QDoubleSpinBox>
@@ -225,6 +226,23 @@ private slots:
             QTRY_COMPARE(button->text(), "#" + QString(code));
         }
         tabs->setCurrentIndex(2);
+        if (qEnvironmentVariableIsSet("STUDIO_TEST_WALLPAPER_INPUT")) {
+            auto* input = find.operator()<QComboBox>("wallpaperInput");
+            const auto* hint = find.operator()<QLabel>("wallpaperInputHint");
+            QVERIFY(input && hint && input->isVisible());
+            auto selectMode = [&](const QString& mode) {
+                const int index = input->findData(mode);
+                QVERIFY(index >= 0);
+                QVERIFY(QMetaObject::invokeMethod(input, "activated", Q_ARG(int, index)));
+                QTRY_COMPARE(input->currentData().toString(), mode);
+            };
+            selectMode("surface");
+            QTRY_VERIFY(hint->text().contains("receives motion and buttons"));
+            selectMode("hyprland");
+            QTRY_VERIFY(hint->text().contains("Press, hold and release effects are inactive"));
+            selectMode("none");
+            QTRY_VERIFY(hint->text().contains("Pointer effects are inactive"));
+        }
         auto* move = find.operator()<QCheckBox>("trigger.move");
         QVERIFY(move->isChecked());
         move->setChecked(false);

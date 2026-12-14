@@ -70,7 +70,24 @@ Repeat `--output NAME` for specific monitors, or use `--output all` by itself fo
 
 The compositor supplies logical dimensions. Each surface uses its own integer scale for the framebuffer. In all-outputs mode, new named outputs join automatically. In explicit mode, the engine waits for a selected connector to return under the same name. The IPC socket stays available when all selected outputs are disconnected. A layer closed by the compositor stays unavailable until the connector is advertised again. Studio displays each output's dimensions and availability. Click Refresh after a display change to request a new snapshot.
 
-From a second terminal, run `./build/release/ascii-studio --instance default` or `./build/release/ascii-engine --ctl get-state`. The surface is click-through and has no keyboard shortcuts. Pointer effects are suspended in wallpaper mode. Scene animation such as ambient Water and Koi continues to run. Press Ctrl+C in the wallpaper terminal or send `kill -TERM PID` using the wallpaper process's PID to shut it down.
+From a second terminal, run `./build/release/ascii-studio --instance default` or `./build/release/ascii-engine --ctl get-state`. The wallpaper surface has no keyboard shortcuts. Press Ctrl+C in the wallpaper terminal or send `kill -TERM PID` using the wallpaper process's PID to shut it down.
+
+The default `--wallpaper-input none` leaves the wallpaper click-through. For Water, Flow or Koi Pond, choose one of these modes explicitly.
+
+| Input mode | Pointer effects | Desktop input |
+| --- | --- | --- |
+| `none` | Ambient scene animation | Click-through |
+| `surface` | Motion, hover, and left, right and middle button transitions on exposed wallpaper | Exposed wallpaper receives pointer input. Windows and panels above receive their usual input. |
+| `hyprland` | Global position and movement sampled up to 30 Hz while active | Click-through. Mouse button events are unavailable. |
+
+```sh
+./build/release/ascii-engine --wallpaper --output all --scene koi-pond --wallpaper-input surface \
+  --font /usr/share/fonts/liberation/LiberationMono-Regular.ttf --ipc default
+./build/release/ascii-engine --ctl set-wallpaper-input hyprland
+./build/release/ascii-engine --ctl get-state
+```
+
+The Studio Interaction tab can switch input modes while the engine runs. In surface mode, compositor bindings that depend on clicks reaching the bare desktop may behave differently. For instance, a compositor script that checks for an absence of a pointer-focused surface can see the wallpaper. Physical buttons received by a surface are routed to that output, including releases after a button grab crosses an output boundary. The Hyprland mode uses the instance's Unix IPC socket and xdg-output logical layout. It suspends polling in pause, with no drawables or with hover and movement disabled.
 
 Use `hyprctl layers` to find the `ascii-engine` background layer on each selected output and `hyprctl clients` to inspect regular application windows. To check the visual result, show the desktop on the chosen output and open a window over the wallpaper. If another wallpaper such as `omarchy-background` occupies the same layer, either surface can obscure the other according to compositor stacking. For an unobstructed manual check, temporarily hide or stop the existing wallpaper with its own controls on that output, then restore it when finished.
 
@@ -85,7 +102,7 @@ Use `hyprctl layers` to find the `ascii-engine` background layer on each selecte
 
 The build requires C and C++23 compilers, CMake 3.25 or newer, Ninja, `pkg-config`, SDL3 3.2 or newer with CMake package files, an OpenGL ES development library with GLES3 headers and a `glesv2` pkg-config module, the FreeType development library, toml++ and JsonCpp, with their pkg-config modules. SDL3 manages EGL for the preview. Native wallpaper uses the `wayland-client`, `wayland-egl` and `egl` development modules.
 
-The build also requires `wayland-scanner` and `wayland-protocols` with the installed stable xdg-shell XML. Bindings are generated in the build directory from that local XML and the [pinned layer-shell protocol](protocols/README.md). The build uses local dependencies. Wallpaper mode requires the compositor to advertise `zwlr_layer_shell_v1` and named `wl_output` objects at version 4. See [Architecture](docs/architecture.md) for lifecycle and frame scheduling.
+The build also requires `wayland-scanner` and `wayland-protocols` with the installed xdg-shell and xdg-output XMLs. When the local cursor-shape and tablet definitions are available, the surface requests the compositor's default pointer shape. Bindings are generated in the build directory from that local XML and the [pinned layer-shell protocol](protocols/README.md). The build uses local dependencies. Wallpaper mode requires the compositor to advertise `zwlr_layer_shell_v1` and named `wl_output` objects at version 4. See [Architecture](docs/architecture.md) for lifecycle and frame scheduling.
 
 ## Build and run
 

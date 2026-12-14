@@ -1,9 +1,14 @@
 #include "wayland_wallpaper.hpp"
+#include "control/hyprland_pointer.hpp"
 #include "render/graphics_context.hpp"
 #include "scene_player.hpp"
 #include "wallpaper_geometry.hpp"
 #include "wallpaper_outputs.hpp"
 #include "wlr-layer-shell-client.h"
+#include "xdg-output-client.h"
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+#include "cursor-shape-client.h"
+#endif
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -16,6 +21,7 @@
 #include <climits>
 #include <csignal>
 #include <iostream>
+#include <linux/input-event-codes.h>
 #include <map>
 #include <memory>
 #include <poll.h>
@@ -90,6 +96,8 @@ public:
 
     ~Wayland()
     {
+        for (auto& [id, seat] : seats)
+            releaseSeat(seat.object);
         if (shell) {
             if (zwlr_layer_shell_v1_get_version(shell) >= ZWLR_LAYER_SHELL_V1_DESTROY_SINCE_VERSION)
                 zwlr_layer_shell_v1_destroy(shell);
@@ -97,7 +105,11 @@ public:
                 wl_proxy_destroy(reinterpret_cast<wl_proxy*>(shell));
         }
         for (auto& [id, output] : outputs)
-            wl_output_release(output.object);
+            releaseOutput(output);
+        if (outputManager) zxdg_output_manager_v1_destroy(outputManager);
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+        if (cursorShape) wp_cursor_shape_manager_v1_destroy(cursorShape);
+#endif
         if (compositor) wl_compositor_destroy(compositor);
         if (registry) wl_registry_destroy(registry);
         // Send destroy requests before disconnecting when the connection is still open.
@@ -110,7 +122,37 @@ public:
         int scale{1};
         int pendingScale{1};
         WallpaperOutputState state;
+        zxdg_output_v1* logical{};
+        PointerArea area{}, pendingArea{};
     };
+
+    struct Seat {
+        wl_seat* object{};
+        bool pointer{}, removed{};
+    };
+
+    wl_seat* pointerSeat() const
+    {
+        for (const auto& [id, seat] : seats)
+            if (seat.pointer && !seat.removed)
+                return seat.object;
+        return nullptr;
+    }
+
+    static void releaseSeat(wl_seat* seat)
+    {
+        if (wl_seat_get_version(seat) >= WL_SEAT_RELEASE_SINCE_VERSION)
+            wl_seat_release(seat);
+        else
+            wl_seat_destroy(seat);
+    }
+
+    static void releaseOutput(Output& output)
+    {
+        if (output.logical)
+            zxdg_output_v1_destroy(output.logical);
+        wl_output_release(output.object);
+    }
 
     bool discover()
     {
@@ -135,7 +177,7 @@ public:
 
     // Returns true when an IPC eventfd token is ready. The caller consumes one token
     // and applies one command before rechecking the frame deadline.
-    bool wait(Clock::time_point deadline = Clock::time_point::max(), int ipcFd = -1)
+    bool wait(Clock::time_point deadline = Clock::time_point::max(), int ipcFd = -1, int pointerFd = -1)
     {
         auto* wl = display.get();
         if (wl_display_prepare_read(wl) != 0) {
@@ -148,7 +190,7 @@ public:
             systemError("Flushing Wayland display");
         }
         pollfd descriptors[]{{wl_display_get_fd(wl), static_cast<short>(POLLIN | (flushed < 0 ? POLLOUT : 0)), 0},
-                             {signalFd_, POLLIN, 0}, {ipcFd, POLLIN, 0}};
+                             {signalFd_, POLLIN, 0}, {ipcFd, POLLIN, 0}, {pointerFd, POLLIN, 0}};
         const int timeout = deadline == Clock::time_point::max()
                                 ? -1
                                 : static_cast<int>(std::clamp<int64_t>(
@@ -172,12 +214,18 @@ public:
         if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL))
             throw std::runtime_error("Wayland compositor disconnected");
         dispatchPending();
+        pointerReady = descriptors[3].revents & POLLIN;
         return !stopped && (descriptors[2].revents & POLLIN);
     }
 
     std::unique_ptr<wl_display, decltype(&wl_display_disconnect)> display;
     std::map<uint32_t, Output> outputs;
-    bool stopped{};
+    std::map<uint32_t, Seat> seats;
+    zxdg_output_manager_v1* outputManager{};
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+    wp_cursor_shape_manager_v1* cursorShape{};
+#endif
+    bool stopped{}, pointerReady{};
     wl_compositor* compositor{};
     zwlr_layer_shell_v1* shell{};
 
@@ -206,6 +254,27 @@ private:
         return !stopped;
     }
 
+    void watchLayout(Output& output)
+    {
+        output.logical = zxdg_output_manager_v1_get_xdg_output(outputManager, output.object);
+        static constexpr zxdg_output_v1_listener events{
+            [](void* data, zxdg_output_v1*, int32_t x, int32_t y) {
+                auto& o = *static_cast<Output*>(data);
+                o.pendingArea.x = x;
+                o.pendingArea.y = y;
+            },
+            [](void* data, zxdg_output_v1*, int32_t width, int32_t height) {
+                auto& o = *static_cast<Output*>(data);
+                o.pendingArea.width = width;
+                o.pendingArea.height = height;
+            },
+            [](void* data, zxdg_output_v1*) { auto& o = *static_cast<Output*>(data); o.area = o.pendingArea; },
+            [](void*, zxdg_output_v1*, const char*) {},
+            [](void*, zxdg_output_v1*, const char*) {}
+        };
+        zxdg_output_v1_add_listener(output.logical, &events, &output);
+    }
+
     static void global(void* data, wl_registry* registry, uint32_t id, const char* interface, uint32_t version)
     {
         auto& self = *static_cast<Wayland*>(data);
@@ -217,6 +286,28 @@ private:
             const auto supported = static_cast<uint32_t>(zwlr_layer_shell_v1_interface.version);
             self.shell = static_cast<zwlr_layer_shell_v1*>(wl_registry_bind(registry, id, &zwlr_layer_shell_v1_interface,
                                                                           std::min(version, supported)));
+        } else if (name == wl_seat_interface.name) {
+            auto& seat = self.seats[id];
+            seat.object = static_cast<wl_seat*>(wl_registry_bind(registry, id, &wl_seat_interface,
+                                                                 std::min(version, 5u)));
+            static constexpr wl_seat_listener events{
+                [](void* data, wl_seat*, uint32_t caps) {
+                    static_cast<Seat*>(data)->pointer = caps & WL_SEAT_CAPABILITY_POINTER;
+                },
+                [](void*, wl_seat*, const char*) {}
+            };
+            wl_seat_add_listener(seat.object, &events, &seat);
+        } else if (name == zxdg_output_manager_v1_interface.name && !self.outputManager) {
+            // Version 2 retains the independent done event for logical geometry.
+            self.outputManager = static_cast<zxdg_output_manager_v1*>(wl_registry_bind(
+                registry, id, &zxdg_output_manager_v1_interface, std::min(version, 2u)));
+            for (auto& [outputId, output] : self.outputs)
+                self.watchLayout(output);
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+        } else if (name == wp_cursor_shape_manager_v1_interface.name && !self.cursorShape) {
+            self.cursorShape = static_cast<wp_cursor_shape_manager_v1*>(
+                wl_registry_bind(registry, id, &wp_cursor_shape_manager_v1_interface, 1));
+#endif
         } else if (name == wl_output_interface.name && version >= 4) {
             auto& output = self.outputs[id];
             output.object = static_cast<wl_output*>(wl_registry_bind(registry, id, &wl_output_interface, 4));
@@ -233,6 +324,8 @@ private:
                 [](void*, wl_output*, const char*) {}
             };
             wl_output_add_listener(output.object, &events, &output);
+            if (self.outputManager)
+                self.watchLayout(output);
         }
     }
 
@@ -241,6 +334,8 @@ private:
         auto& self = *static_cast<Wayland*>(data);
         if (const auto it = self.outputs.find(id); it != self.outputs.end())
             it->second.state.removed = true;
+        if (const auto it = self.seats.find(id); it != self.seats.end())
+            it->second.removed = true;
     }
 
     wl_registry* registry{};
@@ -318,7 +413,7 @@ private:
 class Wallpaper {
 public:
     Wallpaper(Wayland& wl, Wayland::Output& output, EglContext& egl, RuntimeControl& runtime)
-        : wl_(wl), output_(output), egl_(egl), player_(runtime, target_)
+        : wl_(wl), output_(output), egl_(egl), runtime_(runtime), player_(runtime, target_)
     {
     }
 
@@ -331,10 +426,11 @@ public:
         if (surface_) wl_surface_destroy(surface_);
     }
 
-    void open()
+    void open(bool input)
     {
         surface_ = wl_compositor_create_surface(wl_.compositor);
         require(surface_, "Cannot create wallpaper surface");
+        wl_surface_set_user_data(surface_, this);
         layer_ = zwlr_layer_shell_v1_get_layer_surface(wl_.shell, surface_, output_.object,
                                                        ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, "ascii-engine");
         require(layer_, "Cannot create background layer");
@@ -347,12 +443,38 @@ public:
         zwlr_layer_surface_v1_set_size(layer_, 0, 0);
         zwlr_layer_surface_v1_set_exclusive_zone(layer_, -1);
         zwlr_layer_surface_v1_set_keyboard_interactivity(layer_, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-        auto* input = wl_compositor_create_region(wl_.compositor);
-        require(input, "Cannot create wallpaper input region");
-        wl_surface_set_input_region(surface_, input);
-        wl_region_destroy(input);
+        applyInputRegion(input);
         wl_surface_commit(surface_);
     }
+
+    void setInputRegion(bool enabled)
+    {
+        if (inputEnabled_ == enabled)
+            return;
+        applyInputRegion(enabled);
+        if (presented_)
+            wl_surface_commit(surface_);
+    }
+
+    std::optional<Point> local(Point global) const { return output_.area.local(global); }
+    bool acceptsPointer() const
+    {
+        return !output_.state.removed && !output_.state.closed && player_.acceptsPointer();
+    }
+
+    void pointer(Point local, bool motion, bool keepButtons = false)
+    {
+        if (acceptsPointer())
+            player_.pointer(geometry().map(local), motion, keepButtons);
+    }
+
+    void button(Point local, Button button, bool down)
+    {
+        if (acceptsPointer())
+            player_.button(geometry().map(local), button, down, true);
+    }
+
+    void leave(bool discardPending = false) { player_.leavePointer(discardPending); }
 
     void sync()
     {
@@ -379,6 +501,7 @@ public:
         if (!eglSwapBuffers(egl_.display, eglSurface_))
             eglError("Submitting wallpaper frame");
         player_.presented();
+        presented_ = true;
     }
 
     RuntimeOutput state()
@@ -388,6 +511,26 @@ public:
     }
 
 private:
+    Geometry geometry() const
+    {
+        const auto grid = player_.grid();
+        return {logicalWidth_, logicalHeight_, width_, height_,
+                grid.columns * runtime_.cellWidth, grid.rows * runtime_.cellHeight};
+    }
+
+    void applyInputRegion(bool enabled)
+    {
+        inputEnabled_ = enabled;
+        if (enabled) {
+            wl_surface_set_input_region(surface_, nullptr);
+        } else {
+            auto* empty = wl_compositor_create_region(wl_.compositor);
+            require(empty, "Cannot create wallpaper input region");
+            wl_surface_set_input_region(surface_, empty);
+            wl_region_destroy(empty);
+        }
+    }
+
     void resize()
     {
         scale_ = output_.scale;
@@ -460,6 +603,7 @@ private:
     Wayland& wl_;
     Wayland::Output& output_;
     EglContext& egl_;
+    RuntimeControl& runtime_;
     FlowScene::Target target_;
     ScenePlayer player_;
     wl_surface* surface_{};
@@ -469,7 +613,129 @@ private:
     EGLSurface eglSurface_{EGL_NO_SURFACE};
     uint32_t pendingWidth_{}, pendingHeight_{};
     int logicalWidth_{}, logicalHeight_{}, width_{}, height_{}, scale_{};
-    bool resized_{}, drawable_{};
+    bool resized_{}, drawable_{}, inputEnabled_{}, presented_{};
+};
+
+class SurfacePointer {
+public:
+    explicit SurfacePointer(Wayland& wayland) : wayland_(wayland) {}
+    ~SurfacePointer() { setSeat(nullptr); }
+
+    void setSeat(wl_seat* seat)
+    {
+        if (seat_ == seat)
+            return;
+        clear(true);
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+        if (cursor_) {
+            wp_cursor_shape_device_v1_destroy(cursor_);
+            cursor_ = nullptr;
+        }
+#endif
+        if (pointer_) {
+            if (wl_pointer_get_version(pointer_) >= WL_POINTER_RELEASE_SINCE_VERSION)
+                wl_pointer_release(pointer_);
+            else
+                wl_pointer_destroy(pointer_);
+        }
+        seat_ = seat;
+        pointer_ = seat ? wl_seat_get_pointer(seat) : nullptr;
+        if (!pointer_)
+            return;
+        static constexpr auto events = [] {
+            wl_pointer_listener listener{};
+            listener.enter = enter;
+            listener.leave = leave;
+            listener.motion = motion;
+            listener.button = button;
+            listener.axis = [](void*, wl_pointer*, uint32_t, uint32_t, wl_fixed_t) {};
+            listener.frame = [](void*, wl_pointer*) {};
+            listener.axis_source = [](void*, wl_pointer*, uint32_t) {};
+            listener.axis_stop = [](void*, wl_pointer*, uint32_t, uint32_t) {};
+            listener.axis_discrete = [](void*, wl_pointer*, uint32_t, int32_t) {};
+            return listener;
+        }();
+        wl_pointer_add_listener(pointer_, &events, this);
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+        if (wayland_.cursorShape)
+            cursor_ = wp_cursor_shape_manager_v1_get_pointer(wayland_.cursorShape, pointer_);
+#endif
+    }
+
+    void flush()
+    {
+        route_.flush([](Wallpaper& target, Point p) { target.pointer(p, true, true); });
+    }
+
+    void detach(Wallpaper* target)
+    {
+        if (target == route_.target)
+            clear(true);
+    }
+
+    void clear(bool discardPending = false)
+    {
+        if (route_.target)
+            route_.target->leave(discardPending);
+        route_.leave();
+    }
+
+private:
+    static Point point(wl_fixed_t x, wl_fixed_t y)
+    {
+        return {static_cast<float>(wl_fixed_to_double(x)), static_cast<float>(wl_fixed_to_double(y))};
+    }
+
+    static void enter(void* data, wl_pointer*, [[maybe_unused]] uint32_t serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y)
+    {
+        auto& self = *static_cast<SurfacePointer*>(data);
+        self.clear();
+        auto* wallpaper = static_cast<Wallpaper*>(wl_surface_get_user_data(surface));
+        self.route_.enter(wallpaper, point(x, y));
+        if (wallpaper) {
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+            if (self.cursor_)
+                wp_cursor_shape_device_v1_set_shape(self.cursor_, serial, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+#endif
+            wallpaper->pointer(self.route_.position, false);
+        }
+    }
+
+    static void leave(void* data, wl_pointer*, uint32_t, wl_surface*)
+    {
+        auto& self = *static_cast<SurfacePointer*>(data);
+        self.flush();
+        self.clear();
+    }
+
+    static void motion(void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y)
+    {
+        static_cast<SurfacePointer*>(data)->route_.move(point(x, y));
+    }
+
+    static void button(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t code, uint32_t state)
+    {
+        auto& self = *static_cast<SurfacePointer*>(data);
+        if (!self.route_.target)
+            return;
+        Button button;
+        switch (code) {
+        case BTN_LEFT: button = Button::Left; break;
+        case BTN_RIGHT: button = Button::Right; break;
+        case BTN_MIDDLE: button = Button::Middle; break;
+        default: return;
+        }
+        self.flush();
+        self.route_.target->button(self.route_.position, button, state == WL_POINTER_BUTTON_STATE_PRESSED);
+    }
+
+    [[maybe_unused]] Wayland& wayland_;
+#ifdef ASCII_WAYLAND_CURSOR_SHAPE
+    wp_cursor_shape_device_v1* cursor_{};
+#endif
+    wl_seat* seat_{};
+    wl_pointer* pointer_{};
+    PointerRoute<Wallpaper> route_;
 };
 
 bool notify(int fd)
@@ -498,7 +764,7 @@ int listWaylandOutputs()
     return 0;
 }
 
-int runWallpaper(const PreviewOptions& options, std::span<const std::string> requested)
+int runWallpaper(const PreviewOptions& options, std::span<const std::string> requested, WallpaperInput input)
 {
     SignalMask mask;
     const Fd signalFd(signalfd(-1, &mask.set, SFD_NONBLOCK | SFD_CLOEXEC));
@@ -507,6 +773,10 @@ int runWallpaper(const PreviewOptions& options, std::span<const std::string> req
         return 0;
     const WallpaperSelection selection(requested, wl.names());
     wl.requireLayerShell();
+    const auto cursorSocket = hyprlandSocket();
+    const bool globalSupported = wl.outputManager && !cursorSocket.empty();
+    if (input == WallpaperInput::Hyprland && !globalSupported)
+        throw std::runtime_error("Hyprland input requires a Hyprland session and xdg-output logical geometry");
 
     EglContext egl;
     egl.open(wl.display.get());
@@ -517,11 +787,38 @@ int runWallpaper(const PreviewOptions& options, std::span<const std::string> req
     auto atlas = generateGlyphAtlas(options.fontPath, options.fontPixels);
     initializeScene(runtime, atlas, options);
     std::map<uint32_t, std::unique_ptr<Wallpaper>> wallpapers;
+    SurfacePointer surfacePointer(wl);
+    std::unique_ptr<HyprlandPointer> hyprland;
+    PointerRoute<Wallpaper> globalRoute;
+    std::optional<Point> globalPoint;
+    bool globalEnabled{};
     Fd commands(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK | EFD_SEMAPHORE));
     auto server = openSceneServer(options, [&commands] { return notify(commands.value); });
 
     const auto dispatch = [&](const Json::Value& request) {
         const std::string_view command = request["command"].asCString();
+        if (command == "set-wallpaper-input") {
+            const auto& id = request["id"];
+            const auto& args = request["args"];
+            const auto mode = args["value"].isString() ? parseWallpaperInput(args["value"].asString())
+                                                        : std::nullopt;
+            if (args.size() != 1 || !mode)
+                return ipc::failure(id, "invalid_args", "Expected none, surface or hyprland");
+            if (*mode == WallpaperInput::Hyprland && !globalSupported)
+                return ipc::failure(id, "unavailable", "Hyprland cursor IPC or logical output geometry unavailable");
+            if (*mode != input) {
+                surfacePointer.setSeat(nullptr);
+                if (hyprland)
+                    hyprland->setEnabled(false);
+                globalEnabled = false;
+                globalRoute.leave();
+                globalPoint.reset();
+                for (auto& [id, wallpaper] : wallpapers)
+                    wallpaper->leave(true);
+                input = *mode;
+            }
+            return ipc::success(id, ipc::object({}));
+        }
         if (command != "get-state" && command != "set-font" && command != "set-font-size")
             return runtime.request(request);
         std::vector<RuntimeOutput> outputs;
@@ -538,8 +835,20 @@ int runWallpaper(const PreviewOptions& options, std::span<const std::string> req
         }
         std::ranges::sort(outputs, {}, &RuntimeOutput::name);
         auto reply = runtime.request(request, outputs);
-        if (command == "get-state" && reply["ok"].asBool())
-            reply["result"]["outputMode"] = selection.all() ? "all" : "explicit";
+        if (command == "get-state" && reply["ok"].asBool()) {
+            auto& result = reply["result"];
+            result["outputMode"] = selection.all() ? "all" : "explicit";
+            Json::Value modes(Json::arrayValue);
+            modes.append("none");
+            modes.append("surface");
+            if (globalSupported)
+                modes.append("hyprland");
+            result["wallpaperInput"] = ipc::object({
+                {"mode", std::string(wallpaperInputName(input))}, {"available", std::move(modes)},
+                {"position", input != WallpaperInput::None}, {"buttons", input == WallpaperInput::Surface},
+                {"online", input == WallpaperInput::Surface ? wl.pointerSeat() != nullptr : globalPoint.has_value()}
+            });
+        }
         return reply;
     };
 
@@ -547,25 +856,97 @@ int runWallpaper(const PreviewOptions& options, std::span<const std::string> req
     while (!wl.stopped) {
         for (auto it = wl.outputs.begin(); it != wl.outputs.end();) {
             auto& [id, output] = *it;
-            if (output.state.removed || output.state.closed)
-                wallpapers.erase(id);
+            if (output.state.removed || output.state.closed) {
+                if (const auto view = wallpapers.find(id); view != wallpapers.end()) {
+                    surfacePointer.detach(view->second.get());
+                    if (globalRoute.target == view->second.get())
+                        globalRoute.leave();
+                    wallpapers.erase(view);
+                }
+            }
             if (output.state.removed) {
-                wl_output_release(output.object);
+                Wayland::releaseOutput(output);
                 it = wl.outputs.erase(it);
                 continue;
             }
             if (output.state.canCreateLayer() && !output.name.empty() &&
                 selection.includes(output.name) && !wallpapers.contains(id)) {
                 auto wallpaper = std::make_unique<Wallpaper>(wl, output, egl, runtime);
-                wallpaper->open();
+                wallpaper->open(input == WallpaperInput::Surface);
                 wallpapers.emplace(id, std::move(wallpaper));
             }
             ++it;
         }
 
+        bool anyDrawable{};
+        for (auto& [id, wallpaper] : wallpapers) {
+            wallpaper->setInputRegion(input == WallpaperInput::Surface);
+            wallpaper->sync();
+            anyDrawable |= wallpaper->acceptsPointer();
+        }
+
+        auto* seat = input == WallpaperInput::Surface ? wl.pointerSeat() : nullptr;
+        runtime.pointerAvailable = seat || input == WallpaperInput::Hyprland;
+        surfacePointer.setSeat(anyDrawable ? seat : nullptr);
+        std::erase_if(wl.seats, [](const auto& item) {
+            if (!item.second.removed)
+                return false;
+            Wayland::releaseSeat(item.second.object);
+            return true;
+        });
+        surfacePointer.flush();
+
+        const auto& config = runtime.interaction.config;
+        const bool trackGlobal = input == WallpaperInput::Hyprland && anyDrawable &&
+                                 config.preset != Preset::None &&
+                                 (config.enabled[Hovering] || config.enabled[Movement]);
+        if (trackGlobal != globalEnabled) {
+            if (trackGlobal && !hyprland)
+                hyprland = std::make_unique<HyprlandPointer>(cursorSocket);
+            hyprland->setEnabled(trackGlobal);
+            globalEnabled = trackGlobal;
+            if (!trackGlobal) {
+                if (globalRoute.target)
+                    globalRoute.target->leave(true);
+                globalRoute.leave();
+                globalPoint.reset();
+            }
+        }
+
+        bool newPoint{};
+        if (wl.pointerReady && hyprland) {
+            if (auto sample = hyprland->take(); sample && trackGlobal) {
+                globalPoint = *sample;
+                newPoint = true;
+            }
+            wl.pointerReady = false;
+        }
+        Wallpaper* nextTarget{};
+        Point local{};
+        if (globalPoint) {
+            for (auto& [id, wallpaper] : wallpapers) {
+                if (!wallpaper->acceptsPointer())
+                    continue;
+                if (const auto point = wallpaper->local(*globalPoint)) {
+                    nextTarget = wallpaper.get();
+                    local = *point;
+                    break;
+                }
+            }
+        }
+        if (globalRoute.target != nextTarget) {
+            if (globalRoute.target)
+                globalRoute.target->leave();
+            globalRoute.enter(nextTarget, local);
+            if (nextTarget)
+                nextTarget->pointer(local, false);
+        } else if (nextTarget && (local.x != globalRoute.position.x || local.y != globalRoute.position.y)) {
+            globalRoute.position = local;
+            nextTarget->pointer(local, newPoint);
+        }
+
         auto deadline = Clock::time_point::max();
         for (auto& [id, wallpaper] : wallpapers) {
-            wallpaper->sync();
             const auto now = Clock::now();
             if (wallpaper->deadline() <= now)
                 wallpaper->render(now);
@@ -576,7 +957,7 @@ int runWallpaper(const PreviewOptions& options, std::span<const std::string> req
             server->dispatchOne(dispatch);
             continue; // Commands can change each player's deadline or drawable settings.
         }
-        if (wl.wait(deadline, server ? commands.value : -1)) {
+        if (wl.wait(deadline, server ? commands.value : -1, hyprland ? hyprland->fd() : -1)) {
             uint64_t token{};
             if (read(commands.value, &token, sizeof(token)) != sizeof(token))
                 continue;

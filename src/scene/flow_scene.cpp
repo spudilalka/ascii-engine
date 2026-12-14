@@ -165,13 +165,14 @@ void FlowScene::syncAgents(Target& target)
         target.agentSettingsRevision_ = agentSettingsRevision_;
     }
 }
-void FlowScene::agentInput(AgentInput kind, Point pixel, GridSize size, double seconds)
+void FlowScene::agentInput(Target& target, AgentInput kind, Point pixel, GridSize size, double seconds)
 {
-    if (!defaultTarget_.agents_)
+    syncAgents(target);
+    if (!target.agents_)
         return;
     const auto view = AgentView::fit(size.columns * cellWidth_, size.rows * cellHeight_);
     if (auto position = view.map(pixel))
-        defaultTarget_.agents_->enqueue(kind, *position, seconds);
+        target.agents_->enqueue(kind, *position, seconds);
 }
 
 bool FlowScene::setParameter(size_t i, Value v)

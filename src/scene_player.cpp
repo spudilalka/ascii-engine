@@ -20,7 +20,7 @@ ScenePlayer::ScenePlayer(RuntimeControl& runtime, FlowScene::Target& target)
     : runtime_(runtime), target_(target), schedule_(runtime.fps, Clock::now()), scheduledFps_(runtime.fps),
       inputRevision_(runtime.inputRevision), fontRevision_(runtime.fontRevision),
       redrawRevision_(runtime.redrawRevision), speed_(runtime.speed), lastSample_(schedule_.deadline()),
-      lastPresented_(runtime.interaction)
+      localInteraction_(runtime.interaction.config), lastPresented_(runtime.interaction)
 {
     visible_.preset = runtime.interaction.config.preset;
 }
@@ -44,26 +44,63 @@ void ScenePlayer::resize(int width, int height, bool drawable)
         cancelInput();
 }
 
+Interaction& ScenePlayer::interaction()
+{
+    return &target_ == &runtime_.scene.defaultTarget() ? runtime_.interaction : localInteraction_;
+}
+
+bool ScenePlayer::acceptsPointer() const
+{
+    return drawable_ && grid_ != GridSize{} && !runtime_.paused;
+}
+
+void ScenePlayer::pointer(std::optional<Point> point, bool motion, bool keepButtons)
+{
+    if (!acceptsPointer())
+        return;
+    const auto now = seconds();
+    auto& input = interaction();
+    input.pointer(point, now, motion, keepButtons);
+    if (motion && point && input.config.preset != Preset::None && input.config.enabled[Movement])
+        runtime_.scene.agentInput(target_, AgentInput::Motion, *point, grid_, now);
+}
+
+void ScenePlayer::button(std::optional<Point> point, Button button, bool down, bool keepButtons)
+{
+    if (!acceptsPointer())
+        return;
+    pointer(point, false, keepButtons);
+    const auto now = seconds();
+    if (interaction().button(button, down, now) && down && point && button != Button::Middle)
+        runtime_.scene.agentInput(target_, button == Button::Left ? AgentInput::Feed : AgentInput::Panic,
+                                  *point, grid_, now);
+}
+
+void ScenePlayer::leavePointer(bool discardPending)
+{
+    interaction().cancelInput();
+    if (discardPending)
+        target_.discardAgentInput();
+}
+
 void ScenePlayer::cancelInput()
 {
-    if (runtime_.pointerAvailable) {
-        const auto config = runtime_.interaction.config;
-        runtime_.interaction = lastPresented_;
-        runtime_.interaction.config = config;
-        runtime_.interaction.cancelInput();
-    }
-    target_.discardAgentInput();
+    auto& input = interaction();
+    const auto config = input.config;
+    input = lastPresented_;
+    input.config = config;
+    leavePointer(true);
 }
 
 void ScenePlayer::sync()
 {
+    localInteraction_.config = runtime_.interaction.config;
     if (inputRevision_ != runtime_.inputRevision) {
         inputRevision_ = runtime_.inputRevision;
-        visible_.preset = runtime_.interaction.config.preset;
-        if (runtime_.pointerAvailable) {
-            visible_ = runtime_.interaction.frame(lastSeconds_);
-            lastPresented_ = runtime_.interaction;
-        }
+        localInteraction_.switchPreset(runtime_.interaction.config.preset);
+        target_.discardAgentInput();
+        visible_ = interaction().frame(lastSeconds_);
+        lastPresented_ = interaction();
     }
     if (fontRevision_ != runtime_.fontRevision) {
         fontRevision_ = runtime_.fontRevision;
@@ -93,11 +130,11 @@ void ScenePlayer::draw(Clock::time_point now)
 {
     frameTime_ = now;
     const auto seconds = schedule_.seconds(now);
-    if (running() && runtime_.pointerAvailable)
-        visible_ = runtime_.interaction.frame(seconds);
+    if (running())
+        visible_ = interaction().frame(seconds);
     if ((running() || gridDirty_ || target_.grid().size != grid_) &&
         !runtime_.scene.generate(target_, grid_, phaseOffset_ + seconds * speed_, visible_,
-                                 runtime_.interaction.config, seconds))
+                                 interaction().config, seconds))
         throw std::runtime_error("Scene generation failed");
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     runtime_.glyphRenderer().draw(width_, height_, runtime_.colors, target_.grid());
@@ -113,10 +150,10 @@ void ScenePlayer::presented()
                   << " pixels" << std::endl;
         reported_ = true;
     }
-    if (running() && runtime_.pointerAvailable)
-        lastPresented_ = runtime_.interaction;
+    if (running())
+        lastPresented_ = interaction();
     lastSeconds_ = schedule_.seconds(frameTime_);
-    if (runtime_.pointerAvailable)
+    if (&target_ == &runtime_.scene.defaultTarget())
         runtime_.sampleSeconds = lastSeconds_;
     lastSample_ = frameTime_;
     schedule_.submitted(frameTime_);

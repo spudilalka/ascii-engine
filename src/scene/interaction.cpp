@@ -56,11 +56,16 @@ void Interaction::emit(Wave kind, float gain, double now)
     }
     waves_[count_++] = {*target_, now, kind == Wave::Shock ? -gain : gain};
 }
-void Interaction::pointer(std::optional<Point> position, double now, bool motion)
+void Interaction::pointer(std::optional<Point> position, double now, bool motion, bool keepButtons)
 {
     smooth(now);
     if (!position) {
-        cancelInput();
+        if (keepButtons) {
+            target_.reset();
+            lastMove_.reset();
+        } else {
+            cancelInput();
+        }
         return;
     }
     target_ = position;
@@ -82,13 +87,13 @@ void Interaction::pointer(std::optional<Point> position, double now, bool motion
 bool Interaction::button(Button button, bool down, double now)
 {
     const int i = static_cast<int>(button);
-    if (!target_ || held_[i] == down)
+    if ((down && !target_) || held_[i] == down)
         return false;
     held_[i] = down;
     if (down)
         nextHold_[i] = now + config.holdInterval;
     const auto wave = down ? config.press[i] : config.release[i];
-    if (!config.enabled[down ? Press : Release] || wave == Wave::Disabled || config.preset == Preset::None)
+    if (!target_ || !config.enabled[down ? Press : Release] || wave == Wave::Disabled || config.preset == Preset::None)
         return false;
     emit(wave, down ? 1.25f : .8f, now);
     return true;

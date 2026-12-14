@@ -180,3 +180,20 @@ Five-second paused Water samples sent no buffers and added no measurable process
 In a separate integration run on the two Hyprland layers, a probe withheld the first surface's frame callback after its first submission. The other surface submitted 360 frames over six seconds at a 60 FPS cap. CLI ping had a 1.74 ms median, and scene changes completed with the callback still withheld. Synthetic registry removal and re-addition exercised two, one, zero, one and two drawables with the same socket in both explicit and all-outputs modes. A scene switch and font replacement made with zero drawables persisted when the surfaces returned. The physical monitor connections were unchanged.
 
 A separate injected integer scale change moved one surface from 1920 × 1080 to 3840 × 2160 and back at the same logical size. The other surface kept its original dimensions. Both resumed at 30 submissions/s after the paused reconfiguration. No compositor settings changed in these tests.
+
+## Wallpaper pointer sources (TASK-011C)
+
+Release, Hyprland 0.57.2, NVIDIA 620.85.02 on a GeForce GTX 1660 SUPER. Water at Liberation Mono 16 px on DP-1 and HDMI-A-1, both 1920 × 1080 at scale 1. The desktop and existing background layers were running. Each active interval lasted 15 seconds with no deliberate motion. CPU readings are process ticks as a percentage of one logical CPU. Hyprland CPU includes compositor work for the rest of the session. GPU time comes from nonblocking time-elapsed queries around the two engine draw passes. Rates count buffer submissions.
+
+| Input | Cap | Submissions/s per output | GPU ms per output | Engine CPU | Hyprland CPU | Cursor requests/s |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| none | 30 | 30.00 / 29.87 | 0.192 / 0.192 | 1.00% | 8.33% | 0 |
+| surface | 30 | 30.00 / 30.00 | 0.230 / 0.225 | 1.13% | 8.60% | 0 |
+| hyprland | 30 | 30.00 / 30.00 | 0.145 / 0.133 | 1.47% | 6.53% | 29.33 |
+| none | 60 | 59.87 / 59.80 | 0.170 / 0.169 | 2.27% | 9.47% | 0 |
+| surface | 60 | 60.07 / 60.07 | 0.228 / 0.222 | 2.00% | 8.87% | 0 |
+| hyprland | 60 | 60.07 / 60.00 | 0.178 / 0.177 | 2.27% | 7.73% | 29.40 |
+
+The two-output columns list HDMI-A-1 and DP-1 in that order. Each five-second paused interval sent no buffers or cursor requests and accumulated no measurable engine CPU ticks. Hyprland continued processing the desktop. CLI ping medians including client launch were 1.69–1.88 ms, with a 2.42 ms maximum in this sweep. The variation in whole-compositor CPU across runs cannot isolate the incremental cost of one cursor request.
+
+A same-process follow-up alternated movement tracking off/on/on/off in eight-second intervals at each cap, with hover disabled throughout. Mean active-minus-idle engine CPU changed by +0.12 percentage points at 30 FPS and −0.06 at 60 FPS. Hyprland changed by +2.06 and −0.44 percentage points respectively. The samples capture session variation and do not establish a repeatable compositor overhead at this precision. Requests were 29.25–29.37 Hz in the active intervals and zero with both movement and hover off. The largest IPC ping in the follow-up was 2.51 ms.

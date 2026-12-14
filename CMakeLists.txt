@@ -16,6 +16,7 @@ foreach(protocol IN ITEMS LAYER_SHELL_XML XDG_SHELL_XML)
         message(FATAL_ERROR "Required Wayland protocol XML missing: ${${protocol}}")
     endif()
 endforeach()
+set(XDG_OUTPUT_XML "${WAYLAND_PROTOCOL_ROOT}/unstable/xdg-output/xdg-output-unstable-v1.xml")
 set(PROTOCOL_DIR "${CMAKE_CURRENT_BINARY_DIR}/protocols")
 file(MAKE_DIRECTORY "${PROTOCOL_DIR}")
 add_custom_command(
@@ -29,6 +30,23 @@ add_custom_command(
 add_custom_command(OUTPUT "${PROTOCOL_DIR}/xdg-shell.c"
     COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${PROTOCOL_DIR}/xdg-shell.c"
     DEPENDS "${XDG_SHELL_XML}" VERBATIM)
+add_custom_command(
+    OUTPUT "${PROTOCOL_DIR}/xdg-output-client.h" "${PROTOCOL_DIR}/xdg-output.c"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${XDG_OUTPUT_XML}" "${PROTOCOL_DIR}/xdg-output-client.h"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_OUTPUT_XML}" "${PROTOCOL_DIR}/xdg-output.c"
+    DEPENDS "${XDG_OUTPUT_XML}" VERBATIM)
+set(CURSOR_SHAPE_XML "${WAYLAND_PROTOCOL_ROOT}/staging/cursor-shape/cursor-shape-v1.xml")
+set(TABLET_XML "${WAYLAND_PROTOCOL_ROOT}/stable/tablet/tablet-v2.xml")
+if(EXISTS "${CURSOR_SHAPE_XML}" AND EXISTS "${TABLET_XML}")
+    add_custom_command(
+        OUTPUT "${PROTOCOL_DIR}/cursor-shape-client.h" "${PROTOCOL_DIR}/cursor-shape.c" "${PROTOCOL_DIR}/tablet.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${CURSOR_SHAPE_XML}" "${PROTOCOL_DIR}/cursor-shape-client.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${CURSOR_SHAPE_XML}" "${PROTOCOL_DIR}/cursor-shape.c"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${TABLET_XML}" "${PROTOCOL_DIR}/tablet.c"
+        DEPENDS "${CURSOR_SHAPE_XML}" "${TABLET_XML}" VERBATIM)
+    set(CURSOR_SHAPE_SOURCES "${PROTOCOL_DIR}/cursor-shape-client.h" "${PROTOCOL_DIR}/cursor-shape.c"
+        "${PROTOCOL_DIR}/tablet.c")
+endif()
 find_package(Freetype REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(JSONCPP REQUIRED IMPORTED_TARGET jsoncpp)
@@ -73,14 +91,18 @@ add_library(ascii-render STATIC
 target_link_libraries(ascii-render PUBLIC ascii-grid ascii-packages PkgConfig::GLES)
 configure_ascii_target(ascii-render)
 
-add_library(ascii-ipc STATIC src/control/protocol.cpp src/control/socket.cpp src/control/client.cpp)
+add_library(ascii-ipc STATIC src/control/protocol.cpp src/control/socket.cpp src/control/client.cpp src/control/hyprland_pointer.cpp)
 target_include_directories(ascii-ipc PUBLIC src)
 target_link_libraries(ascii-ipc PUBLIC PkgConfig::JSONCPP PRIVATE Threads::Threads)
 configure_ascii_target(ascii-ipc)
 
 add_executable(ascii-engine src/main.cpp src/preview.cpp src/scene_preview.cpp src/scene_player.cpp
     src/wayland_wallpaper.cpp src/control/runtime.cpp
-    "${PROTOCOL_DIR}/wlr-layer-shell-client.h" "${PROTOCOL_DIR}/wlr-layer-shell.c" "${PROTOCOL_DIR}/xdg-shell.c")
+    "${PROTOCOL_DIR}/wlr-layer-shell-client.h" "${PROTOCOL_DIR}/wlr-layer-shell.c" "${PROTOCOL_DIR}/xdg-shell.c"
+    "${PROTOCOL_DIR}/xdg-output-client.h" "${PROTOCOL_DIR}/xdg-output.c" ${CURSOR_SHAPE_SOURCES})
+if(CURSOR_SHAPE_SOURCES)
+    target_compile_definitions(ascii-engine PRIVATE ASCII_WAYLAND_CURSOR_SHAPE)
+endif()
 target_include_directories(ascii-engine PRIVATE "${PROTOCOL_DIR}")
 target_link_libraries(ascii-engine PRIVATE SDL3::SDL3 ascii-render ascii-glyph-atlas ascii-ipc
     PkgConfig::WAYLAND PkgConfig::EGL Threads::Threads)
@@ -123,6 +145,11 @@ if(BUILD_TESTING)
     configure_ascii_target(wallpaper-output-tests)
     add_test(NAME wallpaper-outputs COMMAND wallpaper-output-tests)
     set_tests_properties(wallpaper-outputs PROPERTIES LABELS cpu)
+    add_executable(wallpaper-input-tests tests/wallpaper_input_tests.cpp)
+    target_link_libraries(wallpaper-input-tests PRIVATE ascii-grid ascii-ipc Threads::Threads)
+    configure_ascii_target(wallpaper-input-tests)
+    add_test(NAME wallpaper-input COMMAND wallpaper-input-tests)
+    set_tests_properties(wallpaper-input PROPERTIES LABELS cpu TIMEOUT 5)
 
     set(ASCII_ENGINE_TEST_FONT "" CACHE FILEPATH "Installed scalable monospace font for CPU atlas tests")
     add_executable(glyph-atlas-tests tests/glyph_atlas_tests.cpp)

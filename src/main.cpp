@@ -32,6 +32,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     InteractionConfig interaction;
     std::string sceneId, sceneDir, ipcInstance;
     std::vector<std::string> outputs;
+    std::optional<WallpaperInput> input;
     bool explicitInteraction = false;
     bool sizeSeen = false;
     std::optional<GridPattern> pattern;
@@ -47,7 +48,8 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         const bool interactionOption = sceneMode && !smokeTest && isInteractionOption(key);
         bool packageOption = sceneMode && (key == "--scene" || key == "--scene-dir" || (!smokeTest && key == "--ipc"));
         const bool outputOption = wallpaper && key == "--output";
-        if (!outputOption && !packageOption && !interactionOption && !shared && !(gridMode && gridOption) &&
+        const bool inputOption = wallpaper && key == "--wallpaper-input";
+        if (!inputOption && !outputOption && !packageOption && !interactionOption && !shared && !(gridMode && gridOption) &&
             !(sceneMode && sceneOption)) {
             return optionError("Unknown or conflicting preview option", key);
         }
@@ -56,7 +58,13 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
         }
         const std::string_view value{argv[i + 1]};
 
-        if (outputOption) {
+        if (inputOption) {
+            if (input)
+                return optionError("Repeated option", key);
+            input = parseWallpaperInput(value);
+            if (!input)
+                return optionError("Expected none, surface or hyprland", value);
+        } else if (outputOption) {
             outputs.emplace_back(value);
         } else if (packageOption) {
             auto& dest = key == "--scene" ? sceneId : key == "--scene-dir" ? sceneDir : ipcInstance;
@@ -153,7 +161,7 @@ int runFontPreview(int argc, char* argv[], bool smokeTest, bool gridMode, bool s
     }
 
     try {
-        if (wallpaper) return runWallpaper(options, outputs);
+        if (wallpaper) return runWallpaper(options, outputs, input.value_or(WallpaperInput::None));
         return runPreview(smokeTest, &options);
     } catch (const std::exception& error) {
         std::cerr << (wallpaper ? "Wallpaper" : sceneMode ? "Scene preview" : gridMode ? "Grid preview" : "Atlas preview") << " failed: " << error.what() << '\n';
@@ -222,6 +230,7 @@ int main(int argc, char* argv[])
                "       ascii-engine --scene-smoke-test --font PATH [--font-size PIXELS] [--fps FPS]\n"
                "       ascii-engine --list-outputs\n"
                "       ascii-engine --wallpaper [--output NAME ... | --output all] --font PATH [scene preview options]\n"
+               "                    [--wallpaper-input none|surface|hyprland]\n"
                "       ascii-engine --ctl [--instance NAME] COMMAND [ARGS]\n"
                "  Add --ipc NAME to a scene preview or wallpaper to enable local control.\n"
                "  --list-scenes [--scene-dir PATH]; scene preview accepts --scene ID and --scene-dir "

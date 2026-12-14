@@ -29,7 +29,8 @@ int runClient(int argc, char** argv)
             args["id"] = argv[pos];
         else if ((command == "set-fps" || command == "set-speed" || command == "set-font-size") && count == 1)
             args["value"] = typed(argv[pos]);
-        else if ((command == "set-foreground" || command == "set-background" || command == "set-font") &&
+        else if ((command == "set-foreground" || command == "set-background" || command == "set-font" ||
+                  command == "set-wallpaper-input") &&
                  count == 1)
             args["value"] = argv[pos];
         else if (command == "set-parameter" && count == 2) {
