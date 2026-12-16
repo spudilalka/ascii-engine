@@ -238,6 +238,12 @@ The test checks the atlas and grid renderers against CPU expectations in a linea
 
 Debug and Release both presented a frame on Hyprland 0.56.2 using SDL 3.4.18's `wayland` backend. The NVIDIA GeForce GTX 1660 SUPER provided OpenGL ES 3.2 with driver 615.78.08, GLSL ES 3.20, and swap interval 1. The atlas smoke tests also passed in both builds with Liberation Mono Regular at 24 and 40 pixels. A separate framebuffer readback matched the expected top-down glyph placement and grayscale colors to within one RGB channel value. The interactive atlas submitted no additional Wayland buffers over five idle seconds and redrew after being resized to 240 × 150. Debug and Release also presented the grid's mapping and wave patterns with Liberation Mono at 24 and 16 px. The opt-in atlas and grid pixel comparisons differed by at most one RGB unit. Interactive resizing and five seconds of idle behavior were checked in Release. Other GPUs, compositors, and output scales remain to be tested.
 
+## Performance measurements
+
+The wallpaper default is 30 FPS. Use 15 FPS for less frequent animation or 60 FPS when smoother motion matters. Pause a running instance with `./build/release/ascii-engine --ctl pause` and resume with `--ctl resume`. Use `--ctl set-fps 15` to reduce submission frequency without suspending the scene. Add `--instance NAME` after `--ctl` for a non-default instance.
+
+See the [benchmark tools](tools/benchmarks/) for reproducible tests and the [measurements](docs/benchmarks.md) for local frame pacing, compositor load and GPU power results.
+
 ## Design documents
 
 - [Concept](docs/concept.md)

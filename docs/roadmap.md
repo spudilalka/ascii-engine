@@ -7,7 +7,7 @@
 5. **Procedural scene rendering — complete.** The animated preview generates a density-mapped flow on the GPU, supports capped frame rates and pause/resume, and has integer readback and pacing checks.
 6. **Mouse interaction — complete for preview.** Water and Flow combine window-local pointer bindings and analytical impulses. Wallpaper input capabilities and compositor-specific constraints are documented in the architecture.
 7. **External scene packages — complete.** Discover TOML packages, switch or reload GLSL transactionally, and update typed parameters live.
-8. **Comprehensive performance and power benchmarking — deferred.** Establish reproducible GPU, CPU, power, memory and frame pacing baselines. Continue regression measurements at each milestone.
+8. **Performance and power assessment — TASK-012.** Track reproducible CPU, GPU, power, memory, IPC, and pacing measurements for native wallpapers. Repeat after substantial rendering or compositor changes.
 9. **Native Wayland wallpaper integration — complete for one selected output (TASK-011A).** Present shared scenes on a click-through layer-shell background and control them through IPC and Studio. TASK-011B extends output selection and TASK-011C adds opt-in pointer sources.
 10. **Audio input and FFT.** Capture audio and expose spectrum data to scenes while measuring latency and CPU use.
 11. **IPC and external controls — complete (TASK-008), used by preview and wallpaper.** Enable local, same-user scene and rendering controls, plus typed state snapshots for ASCII Studio.

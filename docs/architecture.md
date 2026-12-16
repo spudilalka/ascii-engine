@@ -102,6 +102,12 @@ Pausing freezes the last submitted time. An expose can draw the cached grid; a c
 
 Possible scene inputs include elapsed time, pointer coordinates, audio spectrum, a palette, and user-defined parameters. The platform and audio sources should provide these inputs without making scene evaluation depend on Wayland or PipeWire. Test pointer delivery on wallpaper surfaces before relying on it for desktop-wide effects.
 
+## Profiling and power management
+
+The default wallpaper cap is 30 FPS. A lower cap reduces the number of draws and commits. Driver clock states, full desktops and compositing can keep board power above desktop idle. The engine provides manual FPS and pause controls. Window coverage alone gives no dependable visibility signal from compositor frame callbacks. Automatic game detection and per-output suspension would need a trustworthy compositor event or an explicit user policy.
+
+The dual-output path shares the glyph atlas, scene program and EGL context. Independent grid attachments and output buffers still consume device memory. The resource audit uses process PSS and private memory alongside device accounting. Dedicated benchmark binaries and the optional preload probe collect frame and GPU data outside the production rendering path. See the [benchmark tools](../tools/benchmarks/) and [measured results](benchmarks.md).
+
 ## Candidate dependencies
 
 | Candidate | Reason and validation |

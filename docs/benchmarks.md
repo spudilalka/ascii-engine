@@ -14,7 +14,7 @@ Use Release builds and record the commit, compiler, GPU driver, kernel, composit
 
 Vary display resolution and ASCII grid dimensions independently to measure the cost of each rendering pass. Include common cases such as 1080p, 1440p, and 4K where hardware permits. Compare static and animated scenes, capped and uncapped modes, and single and multiple outputs once those modes exist.
 
-Record unsupported metrics alongside results. Full baseline measurements and targets will come from later experiments.
+Record unsupported metrics alongside results. The TASK-012 section records the desktop baselines and their variability.
 
 ## Static atlas preview observation
 
@@ -197,3 +197,102 @@ Release, Hyprland 0.57.2, NVIDIA 620.85.02 on a GeForce GTX 1660 SUPER. Water at
 The two-output columns list HDMI-A-1 and DP-1 in that order. Each five-second paused interval sent no buffers or cursor requests and accumulated no measurable engine CPU ticks. Hyprland continued processing the desktop. CLI ping medians including client launch were 1.69–1.88 ms, with a 2.42 ms maximum in this sweep. The variation in whole-compositor CPU across runs cannot isolate the incremental cost of one cursor request.
 
 A same-process follow-up alternated movement tracking off/on/on/off in eight-second intervals at each cap, with hover disabled throughout. Mean active-minus-idle engine CPU changed by +0.12 percentage points at 30 FPS and −0.06 at 60 FPS. Hyprland changed by +2.06 and −0.44 percentage points respectively. The samples capture session variation and do not establish a repeatable compositor overhead at this precision. Requests were 29.25–29.37 Hz in the active intervals and zero with both movement and hover off. The largest IPC ping in the follow-up was 2.51 ms.
+
+## Complete wallpaper assessment (TASK-012)
+
+The benchmark runner produces JSON, frame traces and diagnostics. The checked-in CSV lists one row per output and repeats process and board totals on both rows of a dual-output case. [Benchmark tools](../tools/benchmarks/) · [Measured data](../tools/benchmarks/results/task-012.csv) The matrix uses 22 seconds after a five-second warm-up unless a follow-up specifies another interval. All rendering tests use Release. Debug is used for correctness verification.
+
+The session used Hyprland 0.57.2, the NVIDIA GeForce GTX 1660 SUPER, driver 620.85.02, and OpenGL ES 3.2. DP-1 and HDMI-A-1 were both 1920 × 1080 at 60 Hz, scale 1, normal transform, and VRR disabled. Hyprland reported direct scanout disabled. DP-1 was the primary output for single-output cases in the main matrix. Liberation Mono Regular at 16 px is the baseline font. Existing omarchy-background layers and the ordinary desktop remained active. Desktop and whole-card measurements therefore include work outside ascii-engine.
+
+### Render cost and memory
+
+At 16 px the Flow grid is 174 × 56, or 9,744 cells. At 12 px it is 213 × 77, or 16,401 cells. At 8 px it is 320 × 108, or 34,560 cells. The procedural pass shades one fragment per cell. Reducing font size increases those invocations by factors of 1.68 and 3.55 in this example. The glyph pass still draws across the same Full HD framebuffer. The combined GPU timing depends on both passes and the driver clock state.
+
+| Workload, one Full HD output | Target | Median GPU time | Engine CPU | Mean GPU clock | Board power |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Flow, 16 px | 15 | 0.355 ms | 0.27% | 820 MHz | 26.75 W |
+| Flow, 16 px | 30 | 0.343 ms | 0.64% | 770 MHz | 26.78 W |
+| Flow, 16 px | 60 | 0.306 ms | 1.23% | 794 MHz | 27.76 W |
+| Flow, 12 px | 60 | 0.210 ms | 1.23% | 788 MHz | 28.12 W |
+| Flow, 8 px | 60 | 0.212 ms | 1.14% | 796 MHz | 28.14 W |
+| Water, quiet | 30 | 0.219 ms | 0.64% | 933 MHz | 31.04 W |
+| Water, sixteen injected waves | 30 | 0.440 ms | 0.59% | 903 MHz | 29.20 W |
+| Koi Pond, eight fish | 30 | 0.823 ms | 0.55% | 360 MHz | 20.00 W |
+| Koi Pond, twenty-four fish | 30 | 0.823 ms | 0.59% | 360 MHz | 20.10 W |
+| Koi Pond, eight fish and sixteen injected waves | 30 | 0.843 ms | 0.59% | 360 MHz | 20.00 W |
+
+The twenty-four-fish condition preserves the selected count. The synthetic wave condition fixes the shader's wave population and excludes input generation from the CPU comparison. The initial quiet/active Water pair ran amid substantial desktop-load variation. The follow-up controls for order and measures the two graphics passes separately.
+
+Dual Full HD Water at 60 FPS used 88.2 MiB RSS, 33.3 MiB PSS, and 24.2 MiB private CPU memory. Of the RSS, 64.0 MiB was shared. Named graphics libraries accounted for about 43.3 MiB RSS and 10.8 MiB PSS. Device maps contributed about 6.1 MiB resident. The remaining private heap and mappings can include allocations by the driver as well as the executable. NVIDIA attributed 22 MiB of device framebuffer memory to the one-output engine and 42 MiB to the two-output engine. RSS therefore describes resident mappings. PSS and private pages describe different aspects of the process's cost.
+
+The render paths retain compiled shaders, handle uniform locations at program preparation, and prepare a target texture only when dimensions or the font change. Stable frames submit the GPU-generated grid directly to the glyph pass. Shader reload, font replacement, and output removal release old objects after replacements or lifecycle events. CPU resource counters and the sustained test distinguish those transitions from steady state.
+
+### Desktop, Studio and pointer modes
+
+| Mode | Submissions/s per output | Engine CPU | Hyprland CPU | Mean board power | Cursor requests/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Desktop at start | — | — | 5.32% | 21.00 W | — |
+| Water, one at 30 | 30 | 0.64% | 10.14% | 31.04 W | 0 |
+| Water, two at 30 | 30 / 30 | 1.14% | 3.64% | 23.15 W | 0 |
+| Water, two at 60 | 60 / 60 | 1.73% | 6.14% | 30.31 W | 0 |
+| Water, two at 30, Studio connected idle | 30 / 30 | 0.95% | 4.59% | 25.40 W | 0 |
+| Water, two at 30, surface input | 30 / 30 | 0.95% | 5.77% | 27.48 W | 0 |
+| Water, two at 30, Hyprland around 15 Hz | 30 / 30 | 1.09% | 5.86% | 27.35 W | 14.91 |
+| Water, two at 30, Hyprland native cap | 30 / 30 | 1.18% | 8.00% | 27.08 W | 29.36 |
+| Water, two paused in Hyprland input mode | 0 / 0 | 0.00% | 6.77% | 22.63 W | 0 |
+| Desktop at end | — | — | 5.82% | 33.37 W | — |
+
+Two-output values list HDMI-A-1 first and DP-1 second. CPU percentages are for one logical core. Studio itself accumulated one CPU tick, or about 0.045% of a core in its 22-second window. Its visible idle window can still affect compositor work. Cursor polling cost should use the same-process comparison below. Cross-row changes include the live desktop. On the two desktop baselines board power differed by 12.37 W with no ASCII wallpaper. The early versus late memory clocks averaged 663 and 4712 MHz. The baseline drift can exceed the apparent difference between FPS caps or numbers of outputs.
+
+A follow-up on the same hardware used four 20-second samples in one 30 FPS engine process, with movement tracking off/on/on/off and hover disabled throughout. The visible client counts stayed at three on DP-1 and two on HDMI-A-1. Polling averaged 29.35 requests/s when enabled and zero when disabled. Mean engine CPU was 1.05% off and 1.15% on. Mean Hyprland CPU was 7.10% off and 7.85% on. Board power averaged 29.27 W off and 30.84 W on. These differences describe this session and sequence. A further repetition would be needed to generalize the power delta.
+
+The two-output Water 60 FPS submission interval p50/p95/p99 was 16.666/17.036/17.631 ms on HDMI-A-1 and 16.668/17.015/17.587 ms on DP-1. The CPU-side draw-to-swap elapsed p50/p95/p99 was 0.072/0.099/0.163 ms on HDMI-A-1 and 0.055/0.085/0.115 ms on DP-1. A maximum swap call of 1.616 ms on HDMI-A-1 was visible in the probe, while the longest submission interval in that row was 18.231 ms. With one frame callback withheld from HDMI-A-1, DP-1 still submitted 60 buffers/s and IPC ping remained available. These measurements do not observe display scanout.
+
+A repeat with two visible client windows on DP-1 and five on HDMI-A-1 throughout those samples gave 26.95 W for one 30 FPS Water output, 31.38 W for two at 30, and 34.55 W for two at 60. Engine CPU was 0.59%, 1.18%, and 1.91%. Compositor CPU was 7.95%, 8.73%, and 9.73%. Engine CPU approximately doubled between one and two outputs at the same cap. The drift between sweeps makes the whole-card power difference specific to these intervals.
+
+The first full Water sweep measured 0.219 ms quiet and 0.440 ms with sixteen waves. In reverse order, the repeat measured 0.292 ms quiet and 0.309 ms with waves, while the 16-wave probe recorded 660 active frames without dropping a submission. Within the repeated quiet row itself, the first seven seconds had a 0.288 ms median GPU sample and the last seven had 0.184 ms. Different time slices can produce different conclusions even in the same process. The mean sampled graphics clocks were close in the repeat, at about 885–889 MHz, and mean memory clocks differed by about 182 MHz. These are whole-card observations with two-second sampling. They give context and cannot assign a cause to a single frame.
+
+The main sweep had no submission interval exceeding 1.5 times the target period. The repeated two-output 60 FPS row had p99 intervals of 17.52 and 17.60 ms. CPU-side draw and swap times remained much shorter than the submission interval. A longer swap call holds the graphics thread while inside the driver, but the sampled swap outliers and callback gating did not make either output miss a full period in these rows. Compositor events, deadline waits and driver scheduling can change between runs. No physical presentation timestamp was collected.
+
+### Idle and resource lifecycle
+
+Paused Water, synthetic disappearance of both selected outputs, and withholding both callbacks each yielded zero submissions and zero process CPU ticks in their 22-second stable windows. Cursor requests were zero in pause and after synthetic output removal, and IPC remained responsive. The output-removal fixture injects removal events inside the test client.
+
+The settled part of each main rendering row recorded zero texture allocations, texture uploads, uniform-location lookups and shader links. In the measured churn sequence, twelve cycles of scene switch, font resize, reload and restoring the initial scene produced 75 allocations, 25 uploads and 62 shader links including startup. Once the cycles ended, the respective counters returned to zero. Process PSS moved from 31.5 to 32.1 MiB over that run. This short exercise checks transient resource handling, while longer start/stop and driver-release behavior can vary.
+
+Keep the 30 FPS default. At 60 FPS there are twice as many submissions per output and motion is smoother, with greater observed engine CPU and higher board power in the same two-output Water repeat. Flow at 15 FPS lowered engine CPU from 0.64% to 0.27% in the single-output case but left average board power close to the 30 FPS run. Use a lower cap for less frequent animation and pause when the wallpaper does not need to animate. The measured loop does not justify a change to the shipped render path. In particular, the remaining per-draw state setup was not isolated as a bottleneck.
+
+The second churn exercise used two consecutive batches of twelve cycles in one process. PSS was 31.50 MiB at baseline, 32.07 MiB after the first batch and 32.17 MiB after the second. The increment fell from 0.57 to 0.10 MiB while the warmed allocation counters again returned to zero. This shows a small retained footprint in this short run. Longer observations would be needed to distinguish driver caching, allocator retention and slow growth.
+
+The split-query Flow 60 FPS run at 16 px observed inter-submit intervals near 33.5 ms. In the four longest examples, the previous frame callback arrived 33.25–33.40 ms after the previous submission. The next draw started within about 0.04 ms of that callback and the next swap took 0.078–0.095 ms. That trace places these delays before the next engine draw, at the callback gate. It does not identify why the compositor's callback arrived late. Separate timer queries add instrumentation and the desktop was active throughout.
+
+A 45-second repeat of the 16 px split-query case measured 59.96 submissions/s and an interval p99 of 18.03 ms. The longest submission interval was 19.63 ms, and the longest swap call was 1.65 ms. The near-33.5 ms callback delays did not recur in this window. The initial trace identifies where the delay appeared, while this repeat shows that it is intermittent.
+
+### Separate draw timers
+
+| Flow at 60 FPS | Grid | Procedural draw p50 | Glyph draw p50 |
+| --- | --- | ---: | ---: |
+| 16 px | 174 × 56 | 0.0164 ms | 0.3072 ms |
+| 12 px | 213 × 77 | 0.0165 ms | 0.3113 ms |
+| 8 px | 320 × 108 | 0.0176 ms | 0.3181 ms |
+
+These measurements time each draw separately and therefore exclude the gap between the passes. The glyph draw dominated these Flow configurations. The grid grew by 3.55× while the median procedural draw grew by much less. Fragment count, fixed dispatch work, GPU utilization and changing clocks all affect GPU time. The two-query runs averaged 734–899 MHz graphics and 1191–2498 MHz memory clocks, so the timings do not establish scaling at a fixed GPU frequency.
+
+Water at 30 FPS showed a median procedural draw of 0.0167 ms without injected waves and 0.0223 ms with sixteen. The respective glyph timings were 0.3044 and 0.2971 ms. The dense wave loop raises work in the scene pass. The glyph pass and dynamic clock states dominate the combined timing in these runs. Both workloads kept 30 buffer submissions/s, so the observed cost does not justify reducing the impulse limit or glyph quality.
+
+### Translucent Kitty overlay
+
+A disposable Kitty window used the existing profile with opacity 0.5 and Kitty background blur set to 6. Hyprland reported blur enabled, two passes, size 4, and its blur optimizations enabled. The window covered a nominal 79% of HDMI-A-1. Existing desktop windows remained in place throughout the test.
+
+| HDMI-A-1 | Submissions/s | Engine CPU | Hyprland CPU | Mean board power |
+| --- | ---: | ---: | ---: | ---: |
+| Water, desktop as-is | 30.0 | 0.59% | 4.27% | 28.38 W |
+| Water, added Kitty overlay | 30.0 | 0.64% | 6.86% | 27.62 W |
+| Paused, reference | 0 | 0.00% | 5.64% | 25.71 W |
+| Paused, overlay sequence | 0 | 0.00% | 2.36% | 19.48 W |
+
+The visible client count on HDMI-A-1 dropped from six to five during the active overlay sample and stayed at five during its pause sample. The reference desktop already contained windows. These observations cover a translucent, mostly covered output in a changing desktop session. They cannot isolate a blur cost or establish a controlled exposed-versus-covered power difference. The overlay did not prevent Water from submitting at its cap during this sample. Exact instructions for a controlled manual comparison are in the [benchmark guide](../tools/benchmarks/README.md).
+
+### Correctness checks
+
+Debug and Release passed all 12 CTest cases each, including the GPU readback, IPC and interaction tests. A separate Release build without Qt Studio passed all 10 of its CPU tests. Two Python cases checked trace parsing and percentile calculations. The live Wayland integration run checked Studio and CLI mode switching, independent output input, desktop focus and process cleanup. SDL atlas and grid previews submitted no additional buffers during six seconds of steady idle in either build. The atlas registered one CPU tick per sampled window and the grid registered zero.
